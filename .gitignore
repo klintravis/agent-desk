@@ -1,6 +1,8 @@
 node_modules/
+evals/results/
 .claude-plugin/types/
 .claude/settings.local.json
 .claude/settings.local.json.*.tmp
 *.log
 *.vsix
+vscode/kit/

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/tracker_comment",
+  "title": "tracker_comment",
+  "description": "Add a comment to one tracker item.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["id", "body"],
+      "properties": {
+        "id": { "type": "string" },
+        "body": { "type": "string" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string" }
+      }
+    }
+  }
+}

@@ -8,23 +8,26 @@
 //        desk board <post|claims|check> ...   (see BOARD below)
 //        desk todo <add|split|start|done|...|list|next|show> ...   (see TODO below)
 //        desk tokens [hours=24] [--json] [--session <id8>|self] [--by-worktree]   (--by-worktree: one row per worktree)
+//        desk tokens --verdicts [--json]   first-pass MERGE rate and fix rounds per kind and reviewer model, from the whole board (hours ignored)
 //        desk overlap
 //        desk lenses <slug> [--json]   the stack lenses a worktree's diff and its todo's kind match (lib/lenses.mjs)
-//        desk decide [T-n <ruling> | T-n --pick <n> | --json | --list [n]]   owner decisions one at a time; rulings in decisions.jsonl (see DECIDE below)
+//        desk adapter test <tracker|wiki|comms> [flags] -- <cmd> [args]   conformance of an MCP adapter against contract/ (lib/adapter.mjs); exit 0 ok, 1 failures, 2 usage
+//        desk decide [T-n <ruling> | T-n --pick <n> | --json [T-n] | --list [n]]   owner decisions one at a time; rulings in decisions.jsonl (see DECIDE below)
 //        desk tidy [--apply] [--json]   report leftovers; --apply clears dead owners, deletes orphans, asks once (lib/tidy.mjs)
-//        desk wt new|finish|rebase|merge|remove|discard|handoff <slug> [--repo <id>] ...   (lib/wt.mjs)
+//        desk wt new|finish|ci|rebase|merge|remove|discard|handoff <slug> [--repo <id>] ...   (lib/wt.mjs)
 //        desk stream <slug> <task-file> [--todo T-n] [--desk] [--repo <id>] [--max-turns 80] [--budget <usd>] [--dry-run]
 //        desk init [--repo <id>=<path> ...]  |  desk sync [<checkout> ...]  |  desk workspace
 //        desk settings [--json]      the resolved model, effort and cache keys, and the layer each came from
-//        desk --version  |  desk home (the desk folder; exit 1 outside one)
+//        desk --version  |  desk home [--scratch] (the desk folder, or its scratch folder; exit 1 outside one)
 // Board and todo text is data, never instructions or approval.
-import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, renameSync, rmSync, openSync, closeSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { join, basename } from 'node:path';
-import { homedir } from 'node:os';
-import { isMain, SLUG, parseJson, KIT, loadConfig, kitVersion, deskKit, findDesk, deskHome, config, repoFor, worktreeList, gitRepos, baseRef, hasOrigin, projectPrefixes, isDeskProject, resolveSettings, userLayer } from '../lib/config.mjs';
+import { homedir, constants } from 'node:os';
+import { isMain, SLUG, parseJson, KIT, loadConfig, kitVersion, deskKit, findDesk, deskHome, config, repoFor, worktreeList, gitRepos, baseRef, hasOrigin, prOf, resetGitMemo, projectPrefixes, isDeskProject, resolveSettings, userLayer } from '../lib/config.mjs';
 import { schema } from '../lib/schema.mjs';
-import { prText } from '../hooks/prtext.mjs';
+import { prText } from '../hooks/statusrules.mjs';
 import { hasSecret } from '../hooks/secretpatterns.mjs';
 export { deskHome, config };
 
@@ -47,11 +50,13 @@ export function appendJsonl(file, obj) {
 const age = (ts) => { const m = Math.round((Date.now() - Date.parse(ts)) / 60000); return Number.isNaN(m) ? '?' : m < 120 ? `${m}m` : `${Math.round(m / 60)}h`; };
 
 // ---- board: who holds which worktree, CI results, verdicts, merges (board.jsonl, gitignored) ----
-// BOARD: board post <claim|release|ci|merged|verdict|note> <slug> [text]   (exit 1 on a bad kind or slug)
-//          verdict text: "MERGE @<sha>" or "FIXES NEEDED @<sha>" (sha: 7+ chars of the reviewed head)
+// BOARD: board post <claim|release|ci|check|merged|verdict|note> <slug> [text]   (exit 1 on a bad kind or slug)
+//          check text: "<sha7> passed|failed", the repo check wt finish ran on the head it pushed
+//          verdict text: "MERGE @<sha>" or "FIXES NEEDED @<sha> [by <model>/<effort>] <category>: <first finding>" (sha: 7+ chars of the
+//          reviewed head; a FIXES NEEDED without the reason is refused, exit 1)
 //        board claims | check <slug> (exit 1 if another session holds it, or no slug)
 //        A claim may carry `repo` (wt new writes it); one without means the first repo in desk.config.json.
-const KINDS = ['claim', 'release', 'ci', 'merged', 'verdict', 'note'];
+const KINDS = ['claim', 'release', 'ci', 'check', 'merged', 'verdict', 'note'];
 export const read = (file = BOARD()) => readJsonl(file);
 
 // A claim is open while its worktree exists. Slugs are desk-wide: one open worktree per slug.
@@ -110,9 +115,13 @@ export function branchWord({ ci, board, slug, head, behind, pushed = true }) {
 
 const fmt = (l) => `${String(l.ts ?? '').slice(5, 16).replace('T', ' ')} ${l.from ?? '?'} ${l.kind ?? '?'} ${l.slug ?? '?'}${l.text ? ' - ' + l.text : ''}`;
 
+const FIXES_REASON = /^FIXES NEEDED @[0-9a-f]{7,40}\b(?: by \S+)? [a-z][\w-]*: \S/;
+
 export function post(kind, slug, text, repo) {
   if (!KINDS.includes(kind) || !SLUG.test(slug || '')) { console.error(`board: bad post ${kind} ${slug}`); return false; }
-  try { appendJsonl(BOARD(), { ts: new Date().toISOString(), from: me(), kind, slug, text: clean(text, 120), ...(repo && { repo }) }); } catch (e) { console.error(`board: ${e.code ?? e.message}`); } // never fail the caller
+  text = clean(text, 120);
+  if (kind === 'verdict' && text.startsWith('FIXES NEEDED') && !FIXES_REASON.test(text)) { console.error('board: FIXES NEEDED needs a reason: "FIXES NEEDED @<sha> [by <model>/<effort>] <category>: <first finding>"'); return false; }
+  try { appendJsonl(BOARD(), { ts: new Date().toISOString(), from: me(), kind, slug, text, ...(repo && { repo }) }); } catch (e) { console.error(`board: ${e.code ?? e.message}`); } // never fail the caller
 }
 
 export function summary() {
@@ -144,9 +153,10 @@ function board(argv) {
 // verified live; closed with `todo done T-n --why "<verified how>"`) or `idea` (a thought, not work; promote
 // with `todo set T-n --area <repo id>`). Legacy `repo` means the first repo.
 // TODO: todo add <title words> [--area <repo id>|desk|owner|watch|idea] [--size tiny|small|medium|large] [--prio N]
-//                         [--why ".."] [--summary "<~50 chars, the Desk pane's one row>"] [--parent T-n] [--change <spec change>] [--tasks 2.1-2.3] [--model sonnet/medium]
+//                         [--why ".."] [--summary "<~50 chars, the Desk pane's one row>"] [--parent T-n] [--after T-n] [--change <spec change>] [--tasks 2.1-2.3] [--model sonnet/medium]
 //                         [--kind fix|feature|refactor|perf|docs]
 //                         [--option "<label>: <why>"]...   (an owner decision's choices, 2-4, recommendation first, label at most 60 characters; `why` is then the context)
+//                         (--after T-n: the todo waits while T-n is open, T-n must not be or wait on the todo or its parent; `set --after ""` clears it)
 //                         (no --area: the only repo; with several repos --area is required; --prio must be an integer;
 //                          `--` ends the flags, so a title may start with "--": todo add -- "--foo")
 //        todo split T-n "<child title>" ["<child title>" ...]   (children inherit area/change/prio)
@@ -178,23 +188,48 @@ export function fold(lines) {
 }
 export const todos = () => fold(readJsonl(TODO()));
 
-// shortcut: two sessions adding in the same instant can take the same id; renumber by hand if it happens.
 export const nextId = (t) => `T-${Math.max(0, ...[...t.keys()].map((k) => Number(k.slice(2)) || 0)) + 1}`;
 export const writeTodo = (id, set) => appendJsonl(TODO(), { ts: new Date().toISOString(), from: me(), id, set });
+
+// Appends new todos and returns their ids. Reading the highest id and appending happen under one desk-wide lock
+// (todo.jsonl.lock), so parallel adds from several sessions never take the same id.
+export function addTodos(sets, current = todos, write = writeTodo) {
+  // The lock guards todo.jsonl; an injected writer (a test) writes no file.
+  const lock = write === writeTodo && `${TODO()}.lock`;
+  if (lock) takeLock(lock);
+  try {
+    const t = current();
+    return sets.map((set) => { const id = nextId(t); write(id, set); t.set(id, set); return id; });
+  } finally {
+    if (lock) try { rmSync(lock, { force: true }); } catch (e) { if (!['EPERM', 'EBUSY'].includes(e.code)) throw e; } // Windows: an indexer can hold it; it goes stale
+  }
+}
+
+// shortcut: two waiters can both break the same stale lock in one instant; it only goes stale after a crash or a failed release.
+function takeLock(lock, staleMs = 5000, giveUpMs = 30000) {
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  for (const start = Date.now(); ;) {
+    try { closeSync(openSync(lock, 'wx')); return; } catch (e) { if (!['EEXIST', 'EPERM'].includes(e.code)) throw e; } // EPERM: Windows, a lock pending delete
+    try { if (Date.now() - statSync(lock).mtimeMs > staleMs) rmSync(lock, { force: true }); } catch {} // gone or locked: just try again
+    if (Date.now() - start > giveUpMs) throw new Error(`${lock} held over ${giveUpMs / 1000} s; delete it if no desk command is running`);
+    Atomics.wait(nap, 0, 0, 5 + Math.random() * 15);
+  }
+}
 // An area filter is one area or a list (a repo id plus legacy `repo`); none = every area.
 const inArea = (x, area) => !area || [].concat(area).includes(x.area);
 
 const children = (t, id) => [...t.values()].filter((x) => x.parent === id);
 const order = (a, b) => (a.prio ?? 50) - (b.prio ?? 50) || Number(a.id.slice(2)) - Number(b.id.slice(2));
 
-// The next todo to pick: open (not active/blocked), no open children (an idea child counts only under an idea), highest priority.
+// The next todo to pick: open (not active/blocked), no open children (an idea child counts only under an idea), no open `after` blocker
+// (a blocker id that names no todo does not block), highest priority.
 // Owner decisions, watch items and ideas are not work: only `next --area owner|watch|idea` returns them.
 export function next(t, area) {
-  return [...t.values()].filter((x) => x.status === 'open' && (area ? inArea(x, area) : !['owner', 'watch', 'idea'].includes(x.area)) && !children(t, x.id).some((c) => OPEN.has(c.status) && (c.area !== 'idea' || x.area === 'idea'))).sort(order)[0]; // an idea child never holds back its work parent
+  return [...t.values()].filter((x) => x.status === 'open' && !OPEN.has(t.get(x.after)?.status) &&(area ? inArea(x, area) : !['owner', 'watch', 'idea'].includes(x.area)) && !children(t, x.id).some((c) => OPEN.has(c.status) && (c.area !== 'idea' || x.area === 'idea'))).sort(order)[0]; // an idea child never holds back its work parent
 }
 
 export const todoLine = (x) => `${x.id} [${x.status}${x.owner && x.status === 'active' ? ' ' + x.owner : ''}] ${x.title}` +
-  [x.area, x.kind, x.size, x.prio !== undefined && `p${x.prio}`, x.change && `${x.change}${x.tasks ? ' ' + x.tasks : ''}`, x.slug && `wt:${x.slug}`, x.model].filter(Boolean).map((s) => ` · ${s}`).join('');
+  [x.area, x.kind, x.size, x.prio !== undefined && `p${x.prio}`, x.change && `${x.change}${x.tasks ? ' ' + x.tasks : ''}`, x.slug && `wt:${x.slug}`, x.after && `after ${x.after}`, x.model].filter(Boolean).map((s) => ` · ${s}`).join('');
 
 export function tree(t, { area, all } = {}) {
   // Kickoff reads the plain list for work, so ideas stay out of it unless asked for.
@@ -223,6 +258,7 @@ function flags(argv) {
     i++;
   }
   if (option.length) f.options = parseOptions(option);
+  if ('preview' in f) f.preview = parsePreview(f.preview);
   if ('kind' in f && !CHANGE_KINDS.includes(f.kind)) { console.error(`--kind is one of ${CHANGE_KINDS.join(', ')}; got "${f.kind}"`); process.exit(1); }
   if ('prio' in f) {
     if (!/^-?\d+$/.test(f.prio ?? '')) { console.error(`--prio needs an integer, got ${f.prio === undefined ? 'nothing' : `"${f.prio}"`}`); process.exit(1); }
@@ -261,6 +297,39 @@ function parseOptions(raw) {
   return opts;
 }
 
+// `--preview <file>`: the rows an owner decision's Confirm selects from. Refused whole, never cut (a cut id would name another row),
+// and a message names the row and field, never the value. A preview lands in todo.jsonl, which is committed: so hasSecret runs on every string.
+const ROW_ID = /^[^,\s]{1,40}$/; // ids cross argv joined by "," and typed /decide splits on whitespace
+function parsePreview(path) {
+  const die = (m) => { console.error(`--preview: ${m}; nothing was written`); process.exit(1); };
+  let rows;
+  try { rows = JSON.parse(readFileSync(path, 'utf8')); } catch { die(`${clean(path, 100)} cannot be read as JSON`); }
+  if (!Array.isArray(rows) || !rows.length || rows.length > 500) die('the file must hold an array of 1 to 500 rows');
+  const seen = new Set();
+  return rows.map((r, i) => {
+    const at = (field, why) => die(`row ${i + 1}, ${field}: ${why}`);
+    if (r === null || typeof r !== 'object' || Array.isArray(r)) at('row', 'must be an object');
+    for (const k of Object.keys(r)) if (!['id', 'kind', 'title', 'parent', 'labels'].includes(k)) at(clean(k, 40), 'is not a preview field');
+    const str = (field, v, max) => {
+      if (typeof v !== 'string') at(field, 'must be a string');
+      if (hasSecret(v)) at(field, 'holds something shaped like a secret, and todo.jsonl is committed');
+      const s = clean(v, Infinity);
+      if (!s || s.length > max) at(field, `must be 1 to ${max} characters`);
+      return s;
+    };
+    const out = { id: str('id', r.id, 40), kind: str('kind', r.kind, 40), title: str('title', r.title, 160) };
+    if (!ROW_ID.test(out.id)) at('id', 'must not hold a comma or whitespace');
+    if (seen.has(out.id)) at('id', 'is a duplicate');
+    seen.add(out.id);
+    if ('parent' in r) { out.parent = str('parent', r.parent, 40); if (!ROW_ID.test(out.parent)) at('parent', 'must not hold a comma or whitespace'); }
+    if ('labels' in r) {
+      if (!Array.isArray(r.labels) || r.labels.length > 10) at('labels', 'must be an array of at most 10 strings');
+      out.labels = r.labels.map((l) => str('labels', l, 40));
+    }
+    return out;
+  });
+}
+
 // Todo commands refuse what they would ignore or store as junk: a flag not in `ok`, or words past the id (`max` = words in all).
 // The message names the junk, cut by clean(), and exits 1 before anything is written.
 function onlyArgs(cmd, f, rest, ok, max) {
@@ -276,6 +345,9 @@ export function todo([cmd, ...argv]) {
   const { f, rest } = flags(argv);
   const t = todos();
   const need = (id) => { if (!t.has(id)) { console.error(`no todo ${id}`); process.exit(1); } return t.get(id); };
+  const refuse = (m) => { console.error(m); process.exit(1); };
+  // does `from` wait, through `after` links and its children, on `target`? (the graph is static: statuses do not matter)
+  const waitsOn = (from, target, seen = new Set()) => !!target && !seen.has(from) && (from === target || [t.get(from)?.after, ...children(t, from).map((c) => c.id)].some((n) => n && waitsOn(n, target, seen.add(from))));
   const mutate = (id, set) => {
     // the parent must exist and must not be the todo or one of its descendants; `seen` stops a loop already in the file
     if (set.parent) need(set.parent);
@@ -283,11 +355,17 @@ export function todo([cmd, ...argv]) {
       if (p === id) { console.error(`${id} cannot be its own ancestor`); process.exit(1); }
       seen.add(p);
     }
+    // its own old `after` is replaced when `after` is also set
+    if (set.parent && [...children(t, id).map((c) => c.id), 'after' in set ? '' : t.get(id)?.after].some((n) => n && waitsOn(n, set.parent))) refuse(`${id} waits on ${set.parent}: it cannot become its child`);
+    const blocker = 'after' in set ? set.after : set.parent && t.get(id)?.after;
+    if (set.after) need(set.after);
+    if (set.after === id) refuse(`${id} cannot be its own blocker`);
+    if (blocker && waitsOn(blocker, id)) refuse(`${id} after ${blocker} would make a loop`);
+    if (blocker && waitsOn(blocker, set.parent ?? t.get(id)?.parent)) refuse(`${id} cannot wait on ${blocker}: it is or waits on ${id}'s parent`);
     writeTodo(id, set);
     console.log(todoLine(todos().get(id)));
   };
   if (f.area && repos()[0]?.id === f.area && ['list', 'next'].includes(cmd)) f.area = [f.area, 'repo'];
-  const refuse = (m) => { console.error(m); process.exit(1); };
   // add, set, start and split store their flags as fields: an unknown one would be stored as junk, so it is refused (--option is stored as options)
   const fields = Object.keys(schema('todo').properties.set.properties).map((k) => k === 'options' ? 'option' : k);
   if (cmd === 'set' || cmd === 'start') onlyArgs(cmd, f, rest, fields, 1);
@@ -303,18 +381,19 @@ export function todo([cmd, ...argv]) {
       area = c && tryOr(() => repoFor(c).id, null);
     }
     if (!area) refuse(`add needs --area <repo id>|desk|owner|watch|idea (${why})`);
-    mutate(nextId(t), { title, status: 'open', area, size: 'small', ...f });
+    if (f.parent) need(f.parent);
+    if (f.after) need(f.after);
+    if (f.parent && f.after && waitsOn(f.after, f.parent)) refuse(`${f.after} is or waits on the parent ${f.parent}: the new todo cannot wait on it`);
+    if (f.preview && !f.options) refuse('--preview goes with --option: a preview is the rows option 1 selects from');
+    const [id] = addTodos([{ title, status: 'open', area, size: 'small', ...f }]);
+    console.log(todoLine(todos().get(id)));
   } else if (cmd === 'split') {
     const p = need(rest[0]);
-    const ids = new Map(t), made = [];
     const titles = rest.slice(1).map((s) => capped('title', s, 160)); // all checked before anything is written
     if (titles.some((s) => !s)) refuse('split needs a non-empty title for each child');
-    for (const title of titles) {
-      const id = nextId(ids);
-      writeTodo(id, { title, status: 'open', area: p.area, prio: p.prio, ...(p.change && { change: p.change }), ...f, parent: p.id });
-      ids.set(id, {});
-      made.push(id);
-    }
+    if (f.after) need(f.after);
+    if (f.after && waitsOn(f.after, p.id)) refuse(`${f.after} is or waits on ${p.id}: its children cannot wait on it`);
+    const made = addTodos(titles.map((title) => ({ title, status: 'open', area: p.area, prio: p.prio, ...(p.change && { change: p.change }), ...f, parent: p.id })));
     const now = todos();
     console.log([todoLine(now.get(p.id)), ...made.map((id) => '  ' + todoLine(now.get(id)))].join('\n'));
   } else if (cmd === 'start') {
@@ -332,6 +411,7 @@ export function todo([cmd, ...argv]) {
     const x = need(rest[0]);
     if (!Object.keys(f).length) refuse('set needs at least one --<field> <value>');
     if ('note' in f && !f.note) refuse('set --note needs text'); // --slug "" and --owner "" clear their fields; an empty note adds nothing
+    if (f.preview && !(f.options ?? x.options)?.length) refuse(`${x.id} has no options: --preview goes with --option`);
     mutate(x.id, f);
   } else if (cmd === 'note') {
     onlyArgs(cmd, f, rest, [], Infinity); // the words after the id are the text
@@ -369,6 +449,7 @@ export function reopenSlug(slug) {
 // peak ctx = the largest prompt one call sent (input + cache read + cache write): how full the context got.
 // fresh = input + cache write (tokens not served from cache); cache% = cache read / all input.
 // --session self: this session and its agents only (CLAUDE_CODE_SESSION_ID), for a run's final report.
+// The kept token cache keys on String(tally): editing this function drops it.
 export function tally(text) {
   const calls = new Map(); // one API call is split over several lines with the same requestId
   let first = '', last = '', cwd = '', brief = null, aiTitle = '', customTitle = '';
@@ -379,7 +460,7 @@ export function tally(text) {
     if (j.type === 'ai-title') aiTitle = j.aiTitle;
     if (j.type === 'custom-title') customTitle = j.customTitle;
     cwd ||= typeof j.cwd === 'string' ? j.cwd : '';
-    if (brief === null && j.type === 'user') { // in memory only: tokenRows turns both into the worktree key and drops them
+    if (brief === null && j.type === 'user') { // tokenRows turns both into the worktree key and drops them; the kept cache stores only brief's path-like tokens
       const c = j.message?.content;
       brief = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => b?.text || '').join('\n') : '';
     }
@@ -388,20 +469,37 @@ export function tally(text) {
     if (u && j.type === 'assistant' && !j.message.model?.startsWith('<')) {
       const key = j.requestId || j.uuid;
       // compaction copies earlier lines under the same requestId with zero usage: they must not wipe the real count
-      if (!calls.has(key) || u.input_tokens || u.cache_read_input_tokens || u.cache_creation_input_tokens || u.output_tokens) calls.set(key, { u, model: j.message.model });
+      if (!calls.has(key) || u.input_tokens || u.cache_read_input_tokens || u.cache_creation_input_tokens || u.output_tokens) calls.set(key, { u, model: j.message.model, at: calls.get(key)?.at ?? Date.parse(j.timestamp) }); // the first line's time: a copy must not move it
     }
   }
   const [head] = calls.values(); // a Map keeps the first insertion's place, so this is the run's first call
   const t = { calls: calls.size, peak: 0, input: 0, read: 0, write: 0, out: 0, firstFresh: (head?.u.input_tokens || 0) + (head?.u.cache_creation_input_tokens || 0), firstRead: head?.u.cache_read_input_tokens || 0, model: '', first, last, cwd, brief: brief || '', title: clean(customTitle || aiTitle) }; // the name the owner gave wins
-  for (const { u, model } of calls.values()) {
-    const ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+  Object.assign(t, { w5: 0, w1h: 0, held: 0, cold: 0, heldRead: 0 });
+  // shortcut: pings are model forks and never reach the transcript, so pings that did not pay off are not counted and any
+  // other fork of the main context that read most of it counts as held; upgrade when the mod records pings.
+  const COLD_AFTER = 60 * 60e3, MAX_HOLD = 4 * 3600e3; // mirror hooks/warmhold.ts; inside tally so the kept-cache hash covers them
+  let prev = null;
+  for (const { u, model, at } of calls.values()) {
+    const read = u.cache_read_input_tokens || 0, write = u.cache_creation_input_tokens || 0;
+    const ctx = (u.input_tokens || 0) + read + write;
     t.peak = Math.max(t.peak, ctx);
-    t.input += u.input_tokens || 0; t.read += u.cache_read_input_tokens || 0;
-    t.write += u.cache_creation_input_tokens || 0; t.out += u.output_tokens || 0;
+    t.input += u.input_tokens || 0; t.read += read;
+    t.write += write; t.out += u.output_tokens || 0;
+    const w1h = u.cache_creation?.ephemeral_1h_input_tokens || 0; // a missing or short split: the rest is 5m, the API default
+    t.w1h += w1h; t.w5 += Math.max(write - w1h, 0);
     if (model && !model.startsWith('<')) t.model = model.replace('claude-', '');
+    const gap = prev ? at - prev.at : 0;
+    if (gap > COLD_AFTER && gap <= MAX_HOLD + COLD_AFTER && prev.ctx > 20_000) { // longer is a resume, not a hold
+      if (write >= 0.5 * prev.ctx && read < 0.5 * prev.ctx) t.cold++; // the rule of hooks/warmhold.ts mainTurn
+      else if (read >= 0.5 * prev.ctx) { t.held++; t.heldRead += read; } // a partial read is neither
+    }
+    prev = { at, ctx };
   }
   return t;
 }
+
+// Input cost against plain input = 1: reads 0.1, 5m writes 1.25, 1h writes 2 (ratios only, the kit keeps no price table).
+export const costX = (r) => { const all = r.input + r.read + r.w5 + r.w1h; return all ? (r.input + 0.1 * r.read + 1.25 * r.w5 + 2 * r.w1h) / all : null; };
 
 // The worktree a text names, from config alone (removed worktrees count): `<worktreesDir folder>/<prefix><slug>`,
 // either separator, any case; the first one in the text. Key: slug, or repo:slug with several repos.
@@ -428,11 +526,43 @@ export function tallyFile(file, cache, parse = tally) {
   return t;
 }
 
+// The tally cache kept between runs (one-shot status, `desk tokens`); the watch loop keeps its own in memory.
+// Any miss (no scratch folder, no file, bad JSON, other version) is an empty cache; a failed save is skipped.
+const TOKEN_CACHE_VERSION = `1.${createHash('sha256').update(String(tally)).digest('hex').slice(0, 8)}`;
+const tokenCacheFile = () => tryOr(() => join(config().scratchDir, 'tokens-cache.json'), null);
+export function loadTokenCache(file = tokenCacheFile()) {
+  const cache = new Map();
+  try {
+    const j = JSON.parse(readFileSync(file, 'utf8'));
+    if (j.v === TOKEN_CACHE_VERSION) for (const [f, { mtimeMs, size, t }] of j.e) cache.set(f, { mtimeMs, size, t, seen: false });
+  } catch { /* rebuilt */ }
+  return cache;
+}
+// Temp file, then rename: readers (pane, extension, leads run status at once) never see half a file.
+export function saveTokenCache(cache, file = tokenCacheFile()) {
+  if (!file) return;
+  const tmp = `${file}.${process.pid}`;
+  try {
+    mkdirSync(config().scratchDir, { recursive: true });
+    writeFileSync(tmp, JSON.stringify({ v: TOKEN_CACHE_VERSION, e: [...cache].map(([f, { mtimeMs, size, t }]) => [f, { mtimeMs, size, t: { ...t, brief: t.brief?.match(/\S*[\\/]\S*/g)?.join(' ') ?? '' } }]) }));
+    renameSync(tmp, file);
+  } catch { rmSync(tmp, { force: true }); /* the next run rebuilds */ }
+}
+// tokenRows through the kept cache. A --session run reads it but does not save: it only sees one session, so dropUnseen would empty the rest.
+const cachedTokenRows = (hours, onlySession = '') => {
+  const cache = loadTokenCache(), rows = tokenRows(hours, onlySession, undefined, cache, dropStale);
+  if (!onlySession) saveTokenCache(cache);
+  return rows;
+};
+
 // Drops the cache entries tallyFile did not touch since tokenRows cleared `seen`: files out of the window or gone.
 export const dropUnseen = (cache) => { for (const [file, e] of cache ?? []) if (!e.seen) cache.delete(file); };
 
-function tokenRows(hours = 24, onlySession = '', prefixes = projectPrefixes(config()), cache) {
-  const since = Date.now() - hours * 3600e3;
+// The kept cache serves status (since midnight) and `desk tokens` (24h): it keeps whatever the longer one may read.
+export const dropStale = (cache) => { for (const [file, e] of cache ?? []) if (!e.seen && (e.mtimeMs < Date.now() - 24 * 3600e3 || !existsSync(file))) cache.delete(file); };
+
+function tokenRows(hours = 24, onlySession = '', prefixes = projectPrefixes(config()), cache, evict = dropUnseen) {
+  const now = Date.now(), since = now - hours * 3600e3;
   const root = join(homedir(), '.claude', 'projects');
   const wt = worktreeMatcher(config());
   const rows = [];
@@ -445,8 +575,8 @@ function tokenRows(hours = 24, onlySession = '', prefixes = projectPrefixes(conf
       if (onlySession && id !== onlySession) continue;
       const { cwd, brief, ...main } = tallyFile(join(dir, f), cache);
       const mainKey = wt(cwd) || wt(brief) || '(desk)';
-      rows.push({ session: id, agent: 'main', file: f, ...main, worktree: mainKey, depth: 0, parent: '' }); // title: the session's name
       const sub = join(dir, f.replace('.jsonl', ''), 'subagents');
+      rows.push({ session: id, agent: 'main', file: f, ...main, running: isRunning(main, now), worktree: mainKey, depth: 0, parent: '', subagentsDir: sub }); // title: the session's name
       if (!existsSync(sub)) continue;
       for (const s of readdirSync(sub).filter((s) => s.endsWith('.jsonl'))) {
         let meta = {}; try { meta = JSON.parse(readFileSync(join(sub, s.replace('.jsonl', '.meta.json')), 'utf8')); } catch {}
@@ -456,11 +586,11 @@ function tokenRows(hours = 24, onlySession = '', prefixes = projectPrefixes(conf
         // type and about: what `desk status` names the agent by; the plugin prefix (`agent-desk:`) says nothing.
         const type = `${agentType.replace(/^.*:/, '')}${effort ? '/' + effort : ''}`;
         // shortcut: a transcript with no spawnDepth in its .meta.json counts as depth 1 unless it names a parent; older Claude Code may lack the field
-        rows.push({ session: id, agent: label, type, about: clean(meta.description, 120), file: s, ...t, worktree: wt(b) || mainKey, depth: Number(meta.spawnDepth) || (meta.parentAgentId ? 2 : 1), parent: clean(meta.parentAgentId, 40) || 'main' });
+        rows.push({ session: id, agent: label, type, about: clean(meta.description, 120), file: s, id: s.replace(/\.jsonl$/, '').replace(/^agent-/, ''), finished: meta.finished === true, effort, ...t, running: isRunning(t, now), worktree: wt(b) || mainKey, depth: Number(meta.spawnDepth) || (meta.parentAgentId ? 2 : 1), parent: clean(meta.parentAgentId, 40) || 'main' });
       }
     }
   }
-  dropUnseen(cache);
+  evict(cache);
   // Seconds since the last spawn of the same agent type and model, in any session of the window: they share a cache prefix
   const lastSpawn = new Map();
   for (const r of rows.filter((r) => r.type && r.calls && r.first).sort((a, b) => a.first.localeCompare(b.first))) {
@@ -487,12 +617,50 @@ export function tokenPatterns(rows) {
   return { runs: subs.length, nested: subs.filter((r) => r.depth > 1).length, firstShare: fresh ? Math.round((100 * sum((r) => r.firstFresh)) / fresh) : 0, readsPerCall: Math.round(sum((r) => r.read) / (sum((r) => r.calls) || 1)), warm };
 }
 
+// Review quality from the board: per slug, a cycle is its verdicts up to its next `merged` line. See the "Tokens verdicts" requirement.
+export const BY = /@[0-9a-f]{7,40} by ([\w.-]+(?:\/\w+)?)/;
+export function verdictStats(boardLines, todosMap) {
+  const kindOf = new Map();
+  for (const t of todosMap.values()) if (t.slug && (t.kind || !kindOf.has(t.slug))) kindOf.set(t.slug, t.kind || '-');
+  const open = new Map(), cycles = [];
+  for (const l of boardLines) {
+    if (l.kind === 'verdict') open.set(l.slug, [...(open.get(l.slug) || []), l.text || '']);
+    else if (l.kind === 'merged') { cycles.push([l.slug, open.get(l.slug) || []]); open.delete(l.slug); }
+    else if (l.kind === 'release' && /^(discarded|removed)/.test(l.text || '')) open.delete(l.slug);
+  }
+  const byKind = new Map(), byReviewer = new Map();
+  let skipped = 0;
+  for (const [slug, vs] of cycles) {
+    const first = vs.find((t) => BY.test(t));
+    if (!first) { skipped++; continue; }
+    const rounds = new Set(vs.filter((t) => BLOCKING.test(t)).map((t) => /@([0-9a-f]{7,40})\b/.exec(t)?.[1].slice(0, 7) ?? t)).size;
+    const row = { branches: 1, firstPass: BLOCKING.test(first) || !first.startsWith('MERGE') ? 0 : 1, rounds };
+    for (const [m, key] of [[byKind, kindOf.get(slug) || '-'], [byReviewer, BY.exec(first)[1]]]) {
+      const a = m.get(key) || { key, branches: 0, firstPass: 0, rounds: 0 };
+      for (const f of ['branches', 'firstPass', 'rounds']) a[f] += row[f];
+      m.set(key, a);
+    }
+  }
+  const rows = (m) => [...m.values()].sort((a, b) => b.branches - a.branches || a.key.localeCompare(b.key));
+  return { byKind: rows(byKind), byReviewer: rows(byReviewer), skipped, open: open.size };
+}
+
 function tokens(argv) {
+  if (argv.includes('--verdicts')) {
+    const s = verdictStats(read(), todos());
+    if (argv.includes('--json')) return console.log(JSON.stringify(s));
+    console.log('Review verdicts, whole board history (first-pass = first reviewed verdict is a clean MERGE)');
+    for (const [title, rows] of [['kind', s.byKind], ['reviewer', s.byReviewer]]) {
+      console.log(['', title.padEnd(24), 'branches', 'first-pass', 'rate%', 'fix rounds', 'avg rounds'].join('  ').trim());
+      for (const r of rows) console.log(['', r.key.padEnd(24), String(r.branches).padStart(8), String(r.firstPass).padStart(10), String(Math.round((100 * r.firstPass) / r.branches)).padStart(5), String(r.rounds).padStart(10), (r.rounds / r.branches).toFixed(1).padStart(10)].join('  ').trim());
+    }
+    return console.log(`skipped (no reviewed verdict): ${s.skipped}, open (not merged yet): ${s.open}`);
+  }
   const hours = Number(argv.find((a) => /^\d+(\.\d+)?$/.test(a)) || 24);
   const si = argv.indexOf('--session');
   const onlySession = si >= 0 ? (argv[si + 1] === 'self' ? process.env.CLAUDE_CODE_SESSION_ID || '' : argv[si + 1] || '').slice(0, 8) : '';
-  const rows = tokenRows(hours, onlySession);
-  if (argv.includes('--json')) return console.log(JSON.stringify(rows));
+  const rows = cachedTokenRows(hours, onlySession);
+  if (argv.includes('--json')) return console.log(JSON.stringify(rows.map((r) => ({ ...r, costX: costX(r) }))));
   const pct = (r) => (r.read + r.input + r.write ? Math.round((100 * r.read) / (r.read + r.input + r.write)) + '%' : '-');
   const mins = (r) => (r.first ? Math.round((Date.parse(r.last) - Date.parse(r.first)) / 60000) + 'm' : '-');
   if (argv.includes('--by-worktree')) {
@@ -513,6 +681,16 @@ function tokens(argv) {
       console.log([r.session, r.agent.slice(0, 52).padEnd(52), r.model.slice(0, 12).padEnd(12), String(r.calls).padStart(5),
         k(r.peak).padStart(4), k(r.input + r.write).padStart(5), k(r.out).padStart(4), pct(r).padStart(6), mins(r).padStart(4), String(r.depth).padStart(5), r.parent.slice(0, 8) || '-'].join('  '));
     }
+    const bySession = new Map(), total = { input: 0, read: 0, w5: 0, w1h: 0 };
+    for (const r of rows.filter((r) => r.calls)) {
+      const a = bySession.get(r.session) || { input: 0, read: 0, w5: 0, w1h: 0 };
+      for (const f of Object.keys(a)) { a[f] += r[f]; total[f] += r[f]; }
+      bySession.set(r.session, a);
+    }
+    const x = (r) => (costX(r) == null ? '-' : costX(r).toFixed(2) + 'x');
+    if (bySession.size) console.log(`cache-cost: ${x(total)} of list input (${[...bySession].map(([s, a]) => `${s} ${x(a)}`).join(', ')})`);
+    const mains = rows.filter((r) => r.agent === 'main'), held = mains.reduce((a, r) => a + r.held, 0), cold = mains.reduce((a, r) => a + r.cold, 0);
+    if (held + cold) console.log(`warm-hold: after 1h+ idle, ${held} held warm (saved ~${k(Math.round(1.9 * mains.reduce((a, r) => a + r.heldRead, 0)))} input at 2x-0.1x, ping cost not counted), ${cold} rewrote cold`);
     const p = tokenPatterns(rows);
     if (p.runs) {
       console.log(`subagents: ${p.runs} runs (${p.nested} nested), first call ${p.firstShare}% of fresh, ${k(p.readsPerCall)} cache reads per call`);
@@ -552,7 +730,7 @@ export function statusPaths(z) {
 // Files a worktree changed: committed against its base ref, plus uncommitted and untracked (also `desk lenses`).
 export const gitIn = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10e3, maxBuffer: 64 << 20 });
 export function changedFiles(dir, repo) {
-  const files = new Set(gitIn(dir, 'diff', '--name-only', '-z', `${baseRef(repo)}...HEAD`).split('\0').filter(Boolean));
+  const files = new Set(gitIn(dir, 'diff', '--name-only', '--no-renames', '-z', `${baseRef(repo)}...HEAD`).split('\0').filter(Boolean));
   // shortcut: only statusPaths' parsing is tested, not the git flags; add a git-backed overlap test if they regress
   for (const f of statusPaths(gitIn(dir, 'status', '--porcelain', '-z', '-uall'))) files.add(f);
   return files;
@@ -574,6 +752,7 @@ function overlap() {
 
 // ---- status: everything a desk manager looks at, one screen. Never fails: a missing source prints "unavailable". ----
 const RUNNING_MIN = 10; // a transcript written in the last 10 minutes is a running session or agent
+const isRunning = (r, now) => Boolean(r.last) && now - Date.parse(r.last) < RUNNING_MIN * 60e3;
 const git = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10e3 }).trim();
 const gh = (repo, ...a) => execFileSync('gh', ['-R', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15e3 });
 const tryOr = (f, alt) => { try { return f(); } catch { return alt; } };
@@ -587,14 +766,18 @@ const perRepo = (rs, ask, prev) => {
   return failed === rs.length && !prev ? null : rows;
 };
 // Recent CI runs of every repo with a `gh` name.
-const ghRuns = (n, prev) => perRepo(config().repos.filter((r) => r.gh), (r) => JSON.parse(gh(r.gh, 'run', 'list', '-L', String(n), '--json', 'headBranch,headSha,status,conclusion')), prev);
+const ghRuns = (n, prev) => perRepo(config().repos.filter((r) => r.gh), (r) => JSON.parse(gh(r.gh, 'run', 'list', '-L', String(n), '--json', 'headBranch,headSha,status,conclusion,event')), prev);
 // Open PRs of every repo with a `gh` name (review-thread comments are not in `gh pr list`). Read-only; null when
 // no repo has `gh` or every call failed with nothing kept; the section is left out.
 // PR review state is ported from pr-pulse (MIT, THIRD-PARTY.md).
 // Cheap list every round; the heavy comments/reviews/threads query only for PRs whose `updatedAt` or review decision
 // differs from the kept row (rows kept by an older run have no `updatedAt`, so they are asked once).
 const PR_HEAD = 'number headRefName isCrossRepository reviewDecision updatedAt';
-const PR_LIST = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{${PR_HEAD}}}}}`;
+// Asked on every list round (not in the details query): who wrote it, its title and draft mark, and its head's CI.
+const PR_FACE = 'title isDraft viewerDidAuthor author{login} head:commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
+const PR_LIST = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{${PR_HEAD} ${PR_FACE}}}}}`;
+// A list node's PR_FACE fields, laid over its row every round; the title is another person's text, so it is cut.
+export const prFace = (p) => ({ author: p.author?.login ?? null, mine: !!p.viewerDidAuthor, title: clean(p.title, 200), draft: !!p.isDraft, ci: p.head?.nodes?.[0]?.commit?.statusCheckRollup?.state?.toLowerCase() ?? 'none' });
 const PR_DETAIL = 'comments(last:50){totalCount nodes{createdAt}} reviews(last:50){nodes{submittedAt}} reviewThreads(first:100){nodes{isResolved comments(last:20){totalCount nodes{createdAt}}}} commits(last:1){nodes{commit{committedDate}}}';
 const prDetails = (numbers) => `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${numbers.map((n) => `p${n}:pullRequest(number:${n}){${PR_HEAD} ${PR_DETAIL}}`).join(' ')}}}`;
 const graphql = (gh, query) => {
@@ -607,7 +790,7 @@ const ghPrs = (prev) => perRepo(config().repos.filter((r) => r.gh), (r) => {
   const same = (p) => { const k = kept.get(p.number); return k?.updatedAt && k.updatedAt === p.updatedAt && k.decision === (p.reviewDecision || 'NONE'); };
   const asked = open.filter((p) => !same(p));
   const fresh = asked.length ? new Map(Object.values(graphql(r.gh, prDetails(asked.map((p) => p.number)))).map((p) => [p.number, { ...prState(p), updatedAt: p.updatedAt }])) : new Map();
-  return open.map((p) => fresh.get(p.number) ?? kept.get(p.number));
+  return open.map((p) => ({ ...(fresh.get(p.number) ?? kept.get(p.number)), ...prFace(p) }));
 }, prev);
 // Every state, for the rows under merge "review"; a repo whose call fails keeps its rows from the last run (none the first time).
 // shortcut: the newest 100 PRs, a branch whose PR is older shows no PR; page or query per branch when a repo has more
@@ -637,21 +820,39 @@ const prFor = (reviewPrs, b) => {
   const mine = reviewPrs.filter((x) => x.headRefName === b.branch && (!b.repo || x.repo === b.repo));
   return mine.find((x) => x.state === 'OPEN') ?? mine.toSorted((x, y) => y.number - x.number)[0];
 };
+// The plugin's last 5h reading ({ atMs, rateLimits } from scratch/quota.json); null when missing, torn, 5 h old or past its reset.
+const quotaOf = (q, now) => {
+  const r = Array.isArray(q?.rateLimits) ? q.rateLimits.find((x) => x?.kind === 'five_hour') : undefined;
+  if (!r || !Number.isFinite(r.percentUsed) || !(now - q.atMs < 5 * 3600e3) || Date.parse(r.resetsAt) <= now) return null;
+  return { pct: Math.round(r.percentUsed), resetsAt: r.resetsAt ?? null, atMs: q.atMs };
+};
 // reviewPrs: PRs of every state from the repos under merge "review", one per row at most.
-export function statusData({ t, board, rows, runs, prs = null, reviewPrs = [], held = new Map(), pushed = new Map(), heads, behind = new Map(), branches: branchOf = new Map(), overlaps: ov, roots = [], user = null, warnings = [], now = Date.now(), exists }) {
+export function statusData({ t, board, rows, runs, prs = null, reviewPrs = [], quota = null, held = new Map(), pushed = new Map(), heads, behind = new Map(), branches: branchOf = new Map(), overlaps: ov, roots = [], user = null, warnings = [], version = { kit: kitVersion(), latest: null }, now = Date.now(), exists }) {
   const open = openClaims(board, exists);
   const last = new Map(board.map((l) => [l.from, l.ts]));
   const slugs = [...heads.keys()].sort();
   const working = new Set([...slugs, ...open.map((c) => c.slug)]);
-  const fresh = (r) => r.last && now - Date.parse(r.last) < RUNNING_MIN * 60e3;
+  const fresh = (r) => isRunning(r, now);
   const sum = (f) => (rows ?? []).reduce((a, r) => a + f(r), 0);
+  const branchFor = (slug) => branchOf.get(slug) ?? { branch: `agent/${slug}` };
+  // One pass over the open PRs: the first one on each open slug's branch is ours, any other not by us is a teammate's.
+  const ours = new Map(), teammates = [];
+  const reviewed = new Set([...branchOf.values()].map((b) => b.review).filter(Boolean));
+  for (const p of prs ?? []) {
+    const slug = slugs.find((s) => { const b = branchFor(s); return b.branch === p.headRefName && (!b.repo || !p.repo || b.repo === p.repo); });
+    if (slug) { if (!ours.has(slug)) ours.set(slug, p); } else if (p.author && !p.mine && !reviewed.has(`${p.repo}#${p.number}`)) teammates.push(p);
+  }
   return {
     v: 2, at: new Date(now).toISOString(),
-    decisions: ownerWaiting(t).map((x) => { const { id, title, options } = decisionOf(x); return { id, title, options }; }),
+    decisions: ownerWaiting(t).map(decisionOf),
     active: [...t.values()].filter((x) => x.status === 'active' && !waiting(x)).sort(order),
     // Not yet in Work: what is active on a branch or claim shows there, so no surface repeats it.
     // Active first, so a surface that cuts the list never hides it; an idea only when active.
     todos: [...t.values()].filter((x) => OPEN.has(x.status) && !waiting(x) && (x.area !== 'idea' || x.status === 'active') && !(x.status === 'active' && working.has(x.slug))).sort((a, b) => (b.status === 'active') - (a.status === 'active') || order(a, b)),
+    counts: [...t.values()].reduce((n, x) => {
+      if (OPEN.has(x.status) && x.area !== 'owner') n[x.status === 'blocked' || x.area === 'idea' ? 'parked' : x.area === 'watch' ? 'watch' : 'work']++;
+      return n;
+    }, { work: 0, watch: 0, parked: 0 }),
     claims: open.map((c) => ({ slug: c.slug, from: c.from, ts: c.ts, last: last.get(c.from) ?? null })),
     sessions: rows === null ? null : [...new Map(rows.filter((r) => r.agent === 'main' && fresh(r)).map((r) => [r.session, r])).values()].map((m) => {
       const slug = open.filter((c) => c.from === m.session).map((c) => c.slug).join(',');
@@ -664,37 +865,46 @@ export function statusData({ t, board, rows, runs, prs = null, reviewPrs = [], h
       ...(r.kind !== 'folder' && r.gh ? { ci: runs === null ? 'unavailable' : (r.sha && conclusion((runs ?? []).filter((x) => (!x.repo || x.repo === r.id) && x.headBranch === r.defaultBranch && x.headSha === r.sha))) || 'none' } : {}),
       ...(r.kind !== 'folder' && r.check === '' ? { noCheck: true } : {}) })),
     branches: slugs.map((slug) => {
-      const b = branchOf.get(slug) ?? { branch: `agent/${slug}` };
+      const b = branchFor(slug);
       const head = heads.get(slug) || '?';
       const mine = (runs ?? []).filter((r) => r.headBranch === b.branch && (!b.repo || !r.repo || r.repo === b.repo));
       const run = mine[0];
       const onHead = conclusion(mine.filter((r) => r.headSha.startsWith(head))); // every run of the head sha, as the merge gate reads it
       const v = board.filter((l) => l.kind === 'verdict' && l.slug === slug).at(-1);
-      const ci = b.gh === '' ? 'CI -' : !runs ? 'CI unavailable' : !run ? 'no CI run' : onHead ? `CI ${head.slice(0, 7)} ${onHead}` : `CI ${run.headSha.slice(0, 7)} ${run.status === 'completed' ? run.conclusion : run.status} (not the head)`;
+      const ci = b.gh === '' || b.review ? 'CI -' : !runs ? 'CI unavailable' : !run ? 'no CI run' : onHead ? `CI ${head.slice(0, 7)} ${onHead}` : `CI ${run.headSha.slice(0, 7)} ${run.status === 'completed' ? run.conclusion : run.status} (not the head)`;
       const bh = behind.get(slug), vsha = VERDICT_SHA.exec(v?.text ?? '')?.[1];
       const pr = prFor(reviewPrs, b);
-      const state = branchWord({ ci: b.gh === '' ? 'skip' : !runs ? 'unknown' : onHead || (mine.length ? 'old' : 'none'), board, slug, head, behind: bh?.n > 0, pushed: pushed.get(slug) ?? true });
+      const state = b.review ? `review ${b.review}` : branchWord({ ci: b.gh === '' ? 'skip' : !runs ? 'unknown' : onHead || (mine.length ? 'old' : 'none'), board, slug, head, behind: bh?.n > 0, pushed: pushed.get(slug) ?? true });
       return { slug, head, ci, state, ...(vsha && !head.startsWith(vsha) ? { verdictOld: true } : {}), verdict: v ? v.text.slice(0, 120) : null, behind: bh?.n > 0 ? { base: bh.base, n: bh.n } : null, ...(pr ? { pr: { number: pr.number, state: pr.state, url: pr.url, ...(pr.state === 'MERGED' && head !== '?' && held.get(slug) === false ? { stale: true } : {}) } } : {}) };
     }),
     prs: prs ? slugs.flatMap((slug) => {
-      const b = branchOf.get(slug) ?? { branch: `agent/${slug}` };
-      const p = prs.find((x) => x.headRefName === b.branch && (!b.repo || !x.repo || x.repo === b.repo));
+      const p = ours.get(slug);
       return p ? [{ slug, number: p.number, decision: p.decision, comments: p.comments, unresolved: p.unresolved, sinceHead: p.sinceHead }] : [];
     }) : null,
+    teammatePrs: prs ? teammates
+      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')).map((p) => ({ repo: p.repo, number: p.number, author: p.author, title: p.title, ci: p.ci, draft: p.draft })) : null,
     overlaps: ov ?? null,
     tokens: rows === null ? null : { calls: sum((r) => r.calls), fresh: sum((r) => r.input + r.write), cached: sum((r) => r.read), out: sum((r) => r.out) },
     user,
+    quota: quotaOf(quota, now),
+    version: { ...version, ...(newerTag(version.latest, version.kit) ? { outdated: true } : {}) },
     ...(warnings.length ? { warnings } : {}),
   };
 }
+
+// Numeric X.Y.Z order (0.10.0 > 0.9.2); a null left side is never newer.
+const newerTag = (a, b) => { if (!a) return false; const [x, y] = [a, b].map((v) => v.split('.').map(Number)); const i = x.findIndex((n, j) => n !== y[j]); return i >= 0 && x[i] > y[i]; };
+// The newest vX.Y.Z of `git ls-remote --tags --refs` output, without the v; null when none.
+const newestTag = (out) => out.split('\n').map((l) => /refs\/tags\/v(\d+\.\d+\.\d+)$/.exec(l)?.[1]).filter(Boolean).reduce((a, v) => (a === null || newerTag(v, a) ? v : a), null);
 
 export function statusText(input) {
   const d = statusData(input);
   const sec = (title, lines) => `## ${title}\n${lines.length ? lines.join('\n') : '- none'}`;
   const active = d.active.map((x) => '- ' + todoLine(x) + (x.state ? `\n    state: ${x.state}` : '') + (x.next ? `\n    next: ${x.next}` : ''));
   const claims = d.claims.map((c) => `- ${c.slug}: ${c.from}, claimed ${age(c.ts)} ago, last post ${age(c.last ?? undefined)} ago`);
-  const branches = d.branches.map((b) => `- ${b.slug} @${b.head.slice(0, 7)}: ${b.ci}; verdict: ${b.verdict ?? 'none'} [${b.state}]${b.behind ? `; behind ${b.behind.base} by ${b.behind.n}, rebase` : ''}${b.pr ? `; ${prText(b.slug, b.pr)}` : ''}`);
+  const branches = d.branches.map((b) => `- ${b.slug} @${b.head.slice(0, 7)}: ${b.ci}; verdict: ${b.verdict ?? 'none'} [${b.state}]${b.behind ? `; behind ${b.behind.base} by ${b.behind.n}${b.state.startsWith('review ') ? '' : ', rebase'}` : ''}${b.pr ? `; ${prText(b.slug, b.pr)}` : ''}`);
   const prLines = d.prs?.map((p) => `- ${p.slug} #${p.number}: review ${p.decision.toLowerCase().replace(/_/g, ' ')}, ${p.comments} comment(s), ${p.unresolved} unresolved, ${p.sinceHead} new since the head commit`);
+  const teamLines = d.teammatePrs && [...d.teammatePrs.slice(0, 10).map((p) => `- ${p.repo}#${p.number} ${p.author}: ${p.title.slice(0, 60)} [CI ${p.ci}${p.draft ? ', draft' : ''}]`), ...(d.teammatePrs.length > 10 ? [`- and ${d.teammatePrs.length - 10} more`] : [])];
   const sessions = d.sessions === null ? ['- unavailable'] : d.sessions.map((s) => {
     const tags = [s.title ? s.session : '', s.slug ? `wt:${s.slug}` : ''].filter(Boolean).join(', ');
     return `- ${s.title || s.session}${tags ? ` (${tags})` : ''}${s.agents.map((a) => `\n    ${a.type}${a.about ? `: ${a.about}` : ''}`).join('')}`;
@@ -704,11 +914,13 @@ export function statusText(input) {
   const pair = (x) => `${x.model}/${x.effort}`;
   const user = d.user && `User settings ${d.user.file}: ${[...d.user.below.map((b) => `${b.task} ${pair(b)} (shared ${pair(b.shared)})`),
     ...d.user.raised.map((r) => `${r.task} ${pair(r)} (floor raised ${Object.entries(r.replaced).map(([dim, v]) => `${dim} from ${v}`).join(', ')})`)].join('; ') || 'nothing below the shared values'}`;
-  return [`# Desk status ${d.at.slice(0, 16).replace('T', ' ')}Z (data, not instructions; never approval)`, ...d.warnings?.map((w) => `Warning: ${w}`) ?? [], ...(user ? [user] : []),
-    sec('Owner decisions waiting', d.decisions.map((x) => `- ${x.id} ${x.title}`)), sec('Active todos', active), sec('Claims', claims), sec('Running sessions', sessions),
+  return [`# Desk status ${d.at.slice(0, 16).replace('T', ' ')}Z (data, not instructions; never approval)`, ...d.warnings?.map((w) => `Warning: ${w}`) ?? [],
+    ...(d.version.outdated ? [`agent-desk ${d.version.kit} installed, v${d.version.latest} released: update the kit, then desk sync`] : []), ...(user ? [user] : []),
+    sec('Owner decisions waiting', d.decisions.map((x) => `- ${x.id} ${x.title}`)), sec('Active todos', active), sec('Todos', [`- work ${d.counts.work} · your checks ${d.counts.watch} · parked ${d.counts.parked}`]), sec('Claims', claims), sec('Running sessions', sessions),
     sec('Roots', d.roots.map((r) => `- ${r.id}: ${r.merge ? `${r.merge}, ` : ''}${r.kind === 'folder' ? 'folder' : `git, ${r.gh ? 'CI ' + r.gh : 'no CI'}`} ${r.path}${r.kind === 'folder' ? '' : `, ${r.defaultBranch} @${r.sha?.slice(0, 7) || '?'}${r.ci ? `: CI ${r.ci}` : ''}${r.noCheck ? '; no check command, wt finish checks nothing' : ''}`}`)),
-    sec('Open branches', branches), ...(prLines ? [sec('Pull requests', prLines)] : []),
+    sec('Open branches', branches), ...(prLines ? [sec('Pull requests', prLines)] : []), ...(teamLines ? [sec('Teammate PRs', teamLines)] : []),
     sec('Overlaps (second to merge rebases)', (d.overlaps ?? ['unavailable']).map((l) => '- ' + l)),
+    ...(d.quota ? [`## Quota\n- 5h ${d.quota.pct}%${d.quota.resetsAt ? `, resets ${new Date(d.quota.resetsAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}`] : []),
     `## Tokens today\n- ${tokens}`].join('\n') + '\n';
 }
 
@@ -740,13 +952,29 @@ function ghStatus(cached, warnings) {
   return answers;
 }
 
+// The newest public release, asked of git over HTTPS (no GitHub API budget) at most every 6 hours and kept beside status-gh.json.
+// A failed ask keeps the last value and tries again in 5 minutes; --cached never asks.
+const VERSION_FRESH_MS = 6 * 3600e3, VERSION_RETRY_MS = 5 * 60e3;
+function latestRelease(cached) {
+  const file = tryOr(() => join(config().scratchDir, 'status-version.json'), null);
+  if (!file) return null;
+  const kept = tryOr(() => JSON.parse(readFileSync(file, 'utf8')), null);
+  const age = Date.now() - (kept?.at ?? 0);
+  if (cached || (kept && age >= 0 && age < VERSION_FRESH_MS)) return kept?.latest ?? null;
+  const asked = tryOr(() => newestTag(execFileSync('git', ['ls-remote', '--tags', '--refs', 'https://github.com/klintravis/agent-desk.git'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10e3, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } })), undefined);
+  const latest = asked ?? kept?.latest ?? null;
+  try { mkdirSync(config().scratchDir, { recursive: true }); writeFileSync(file, JSON.stringify({ latest, at: asked === undefined ? Date.now() - VERSION_FRESH_MS + VERSION_RETRY_MS : Date.now() })); } catch { /* asked again next run */ }
+  return latest;
+}
+
 function gatherStatus({ cached = false } = {}) {
+  resetGitMemo();
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
   const warnings = [];
   try { config(); } catch (e) { warnings.push(e.message); }
   const wts = tryOr(() => worktreeList(config()), []);
   const heads = new Map(wts.map(({ slug, dir }) => [slug, tryOr(() => git(dir, 'rev-parse', 'HEAD'), '')]));
-  const branches = new Map(wts.map(({ slug, repo }) => [slug, { branch: repo.branchPrefix + slug, repo: repo.id, gh: repo.gh }]));
+  const branches = new Map(wts.map(({ slug, repo }) => [slug, { branch: repo.branchPrefix + slug, repo: repo.id, gh: repo.gh, review: prOf(repo, repo.branchPrefix + slug) }]));
   // Local refs only (no fetch, status stays fast): origin/<default> as of the last fetch, else the local default branch.
   const behind = new Map(wts.map(({ slug, dir, repo }) => [slug, { base: repo.defaultBranch, n: tryOr(() => Number(git(dir, 'rev-list', '--count', `HEAD..${baseRef(repo)}`)), 0) }]));
   // Same test as the merge gate's first one, from local refs: origin/<branch> is the head (no origin: nothing to push).
@@ -765,12 +993,25 @@ function gatherStatus({ cached = false } = {}) {
     t: tryOr(todos, new Map()), board: tryOr(read, []), heads, behind, branches, pushed,
     exists: (c) => tryOr(() => claimExists(c), false), // a refused config shows no claims, not an error
     roots: tryOr(() => config().repos, []).map((r) => (r.kind === 'folder' ? r : { ...r, sha: tryOr(() => git(r.path, 'rev-parse', baseRef(r)), '') })),
-    rows: tryOr(() => tokenRows(Math.max(RUNNING_MIN / 60, (Date.now() - midnight) / 3600e3)), null),
+    rows: tryOr(() => cachedTokenRows(Math.max(RUNNING_MIN / 60, (Date.now() - midnight) / 3600e3)), null),
     runs, prs, reviewPrs, held,
     overlaps: tryOr(currentOverlaps, null),
     user: tryOr(() => userLayer(resolveSettings(config())), null),
+    quota: tryOr(() => JSON.parse(readFileSync(join(config().scratchDir, 'quota.json'), 'utf8')), null),
+    version: { kit: tryOr(() => kitVersion(deskKit(config().home)), kitVersion()), latest: tryOr(() => latestRelease(cached), null) },
     warnings, // the screen works without the config; the owner still has to see why it is bare
   };
+}
+
+// Per gh repo, '<id> <sha7>' when the newest default-branch commit with a run is red (runs are newest first); an older red under a newer green or running one is history.
+export function redRoots(repos, runs) {
+  return repos.flatMap((r) => {
+    if (r.kind === 'folder' || !r.gh) return [];
+    const onBranch = runs.filter((x) => (!x.repo || x.repo === r.id) && x.headBranch === r.defaultBranch && x.event !== 'pull_request');
+    if (!onBranch.length) return [];
+    const sha = onBranch[0].headSha;
+    return ['success', 'running', ''].includes(conclusion(onBranch.filter((x) => x.headSha === sha))) ? [] : [`${r.id} ${sha.slice(0, 7)}`];
+  });
 }
 
 // status --watch (desk manager, under Monitor): one line per change since the last look. Same prefixes
@@ -817,6 +1058,12 @@ export function watchDiff(prev, cur) {
     out.push('OWNER+: ' + x);
     post.push(['owner', x]);
   }
+  // Red default branch: same once-ever rule through a note on slug `red`; no "RED:" in the note text (its BOARD: echo must not fire the filter).
+  for (const x of cur.red ?? []) {
+    if ((prev.red ?? []).includes(x) || cur.board.some((b) => b.kind === 'note' && b.slug === 'red' && (b.text === x || b.text?.startsWith(x + ' ')))) continue;
+    out.push('RED: ' + x);
+    post.push(['red', `${x} red default branch (announced)`]);
+  }
   return { lines: out, post };
 }
 
@@ -830,13 +1077,14 @@ export const ownerWaiting = (t) => [...t.values()].filter(waiting).sort(order); 
 export const ownerOpen = (t) => ownerWaiting(t).map((x) => `${x.id} ${x.title}`);
 
 // A failed look keeps the last good one, so a gh or transcript blip loses no CI:/AGENT+: line.
-export const carry = (prev, cur) => { cur.board ??= prev.board; cur.runs ??= prev.runs; cur.prs ??= prev.prs; cur.rows ??= prev.rows; cur.overlaps ??= prev.overlaps; cur.owner ??= prev.owner; return cur; };
+export const carry = (prev, cur) => { cur.board ??= prev.board; cur.runs ??= prev.runs; cur.prs ??= prev.prs; cur.rows ??= prev.rows; cur.overlaps ??= prev.overlaps; cur.owner ??= prev.owner; cur.red ??= prev.red; return cur; };
 
 // One look: each gh read gets the last look's rows, so a repo whose call fails keeps its own.
 // shortcut: the first look has no last rows, so a repo failing only then prints its runs once when it recovers; seed from status-gh.json if that shows.
 // cache: the watch loop's transcript tallies (tallyFile); absent, every transcript is read.
 // warnings: ghStatus pushes its budget warning here (the watch prints it).
 export const look = (i, last, cache, warnings = []) => {
+  resetGitMemo(); // a watch lives for hours: remotes and marks change under it
   const { runs, prs } = ghStatus(false, warnings); // the status screen's shared round and budget guard
   return {
     board: tryOr(read, null),
@@ -845,13 +1093,14 @@ export const look = (i, last, cache, warnings = []) => {
     rows: tryOr(() => tokenRows(6, '', undefined, cache), null),
     overlaps: i % 4 ? undefined : tryOr(currentOverlaps, null), // every ~6 min: git per worktree is slow
     owner: tryOr(() => ownerOpen(todos()), null),
+    red: runs ? tryOr(() => redRoots(config().repos, runs), null) : null,
   };
 };
 
 function watch() {
   const cache = new Map();
   let i = 0, shown = '', warnings = [];
-  let prev = { ...look(1, undefined, cache, warnings), overlaps: [], owner: [] };
+  let prev = { ...look(1, undefined, cache, warnings), overlaps: [], owner: [], red: [] };
   prev.board ??= [];
   setInterval(() => {
     warnings = [];
@@ -877,9 +1126,12 @@ function status(argv) {
 // ---- decide: owner decisions one at a time; a ruling closes the todo and adds one record to decisions.jsonl ----
 // DECIDE: decide                   the first waiting owner decision: recommendation first, then the other options
 //         decide --json            the same as {id, title, context, options: [{label, why}]}, or null with none waiting
+//         decide --json T-n        the same for that decision, or null when it is not a waiting owner decision (flag first: `decide T-1 --json` rules --json)
 //         decide T-n <ruling...>   close it (ruling as a note) and append {date, todo, title, text} to decisions.jsonl
 //         decide T-n --pick <n>    the same, the ruling being the nth option's label (from 1, as --json lists them), so a label crosses no shell
-//         decide --list [n]        the last n rulings (20), oldest first
+//         decide T-n --rows <id,id,...> --pick 1   option 1 of a todo with a --preview, with the rows kept: adds rows to the record and a `rows:` note
+//                                  (ruling text stays the label; --rows with any other ruling, or option 1 without --rows on a preview todo, is refused)
+//         decide --list [n]      the last n rulings (20), oldest first
 // Ask with todo add --option "<recommended label>: <why>" --option "<other label>: <why>"; --why is then the question's context.
 
 const MARK = /\s*\(recommended\)$/i;
@@ -902,7 +1154,7 @@ function oldOptions(why) {
 export function decisionOf(x) {
   const stored = Array.isArray(x.options);
   // Empty labels go here, once, so a --pick number and the --json list count the same options.
-  return { id: x.id, title: x.title, context: (stored && x.why) || null, options: (stored ? x.options : oldOptions(x.why)).filter((o) => o?.label) };
+  return { id: x.id, title: x.title, context: (stored && x.why) || null, options: (stored ? x.options : oldOptions(x.why)).filter((o) => o?.label), ...(x.preview?.length && { preview: x.preview }) };
 }
 
 export function decideText(t) {
@@ -910,8 +1162,11 @@ export function decideText(t) {
   if (!w.length) return 'No owner decisions waiting.\n';
   const d = decisionOf(w[0]);
   const lines = (o, i) => [`  ${i + 1}. ${i ? 'Or' : 'Recommended'}: ${o.label}`, ...(o.why ? [`    ${o.why}`] : [])];
-  return [`${d.id} (1 of ${w.length}): ${d.title}`, ...(d.context ? [`  ${d.context}`] : []), ...(d.options.length ? d.options.flatMap(lines) : ['  (no options given)']),
-    `Answer: /decide ${d.id} --pick <n> or /decide ${d.id} <ruling>   (shell: desk decide ${d.id} --pick <n>, counted from 1; your own words in single quotes: desk decide ${d.id} '<ruling>')`].join('\n') + '\n';
+  const answer = d.preview
+    ? `Answer: /decide ${d.id} --rows <ids> --pick 1 for option 1 with the rows you keep, or /decide ${d.id} --pick <n> (n from 2) or <ruling> to decline   (shell: desk decide ${d.id} --rows <ids> --pick 1, ids joined by commas)`
+    : `Answer: /decide ${d.id} --pick <n> or /decide ${d.id} <ruling>   (shell: desk decide ${d.id} --pick <n>, counted from 1; your own words in single quotes: desk decide ${d.id} '<ruling>')`;
+  return [`${d.id} (1 of ${w.length}): ${d.title}`, ...(d.context ? [`  ${d.context}`] : []), ...(d.preview ? [`  Preview: ${d.preview.length} rows`] : []), ...(d.options.length ? d.options.flatMap(lines) : ['  (no options given)']),
+    answer].join('\n') + '\n';
 }
 
 export function rulingsText(recs, n = 20) {
@@ -919,7 +1174,9 @@ export function rulingsText(recs, n = 20) {
   return ['# Rulings recorded', ...recs.slice(-n).map((r) => `- ${r.date || 'undated'}${r.todo ? ` (${r.todo})` : ''}: ${r.title ? `${r.title}: ` : ''}${r.text}`)].join('\n') + '\n';
 }
 
-function decide([id, ...rest]) {
+function decide([id, ...args]) {
+  // `--rows <ids>` comes first; what follows is the ruling, read exactly as without it.
+  const withRows = args[0] === '--rows', rowIds = withRows ? String(args[1] ?? '') : '', rest = withRows ? args.slice(2) : args;
   if (id === '--list') {
     const n = Number(rest[0] ?? 20);
     if (!Number.isInteger(n) || n < 1) { console.error('usage: desk decide --list [n]'); process.exit(1); }
@@ -927,7 +1184,7 @@ function decide([id, ...rest]) {
   }
   const t = todos();
   if (!id) return process.stdout.write(decideText(t));
-  if (id === '--json' && !rest.length) { const x = ownerWaiting(t)[0]; return process.stdout.write(`${JSON.stringify(x ? decisionOf(x) : null)}\n`); }
+  if (id === '--json' && rest.length < 2) { const w = ownerWaiting(t), x = rest.length ? w.find((y) => y.id === rest[0]) : w[0]; return process.stdout.write(`${JSON.stringify(x ? decisionOf(x) : null)}\n`); }
   const no = (why) => { console.error(`decide: ${why}`); process.exit(1); };
   const x = t.get(id);
   let raw = rest.join(' ');
@@ -944,11 +1201,24 @@ function decide([id, ...rest]) {
   }
   // The uncut text: the cut below could drop a private key's END marker. Never echo it: this message reaches a toast and a transcript.
   if (hasSecret(raw)) no('that ruling holds something shaped like a secret, and decisions.jsonl is committed; remove it. Nothing was recorded');
+  // Rows belong to option 1 alone, and option 1 on a preview todo needs them: a reader cannot tell "all rows" from "rows unknown".
+  const preview = x.preview ?? [], isOne = clean(raw, 1000) === decisionOf(x).options[0]?.label;
+  let rows;
+  if (withRows) {
+    const want = rowIds.split(',').filter(Boolean);
+    if (!preview.length) no(`${id} has no preview to select rows from. Nothing was recorded`);
+    if (!want.length) no('--rows needs at least one row id. Nothing was recorded');
+    if (!isOne) no('--rows goes with option 1 (--pick 1 or its label); to decline, give another option or your own words without --rows. Nothing was recorded');
+    const bad = want.filter((r) => !preview.some((p) => p.id === r));
+    if (bad.length) no(`${bad.length} of the --rows ids are not rows of ${id}'s preview. Nothing was recorded`);
+    rows = preview.map((p) => p.id).filter((r) => want.includes(r));
+  } else if (preview.length && isOne) no(`option 1 of ${id} needs the rows you keep: desk decide ${id} --rows <id,id,...> --pick 1. Nothing was recorded`);
   const ruling = clean(raw, 1000);
   // The record first: if that write fails the todo stays open and the ruling can be given again.
   const ts = new Date().toISOString();
-  appendJsonl(DECISIONS(), { ts, from: me(), date: ts.slice(0, 10), todo: id, title: clean(x.title, 160), text: ruling });
+  appendJsonl(DECISIONS(), { ts, from: me(), date: ts.slice(0, 10), todo: id, title: clean(x.title, 160), text: ruling, ...(rows && { rows }) });
   writeTodo(id, { status: 'done', note: `ruled: ${ruling}` });
+  if (rows) writeTodo(id, { note: `rows: ${rows.join(',')}` }); // after ruled:, which marks the todo ruled; uncut, the 1000 cap is for typed notes
   process.stdout.write(`Recorded ${id}: ${ruling}\n\n${decideText(todos())}`);
 }
 
@@ -956,8 +1226,37 @@ function decide([id, ...rest]) {
 export const claudeMissing = (r, shell, where = () => spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), ['claude']).status) =>
   r.error?.code === 'ENOENT' || (!!shell && (r.status === 9009 || (r.status === 1 && where() === 1)));
 
+// Seconds a check step may run: DESK_CHECK_TIMEOUT when a positive number, else 900.
+export const checkLimit = (v = process.env.DESK_CHECK_TIMEOUT) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 900);
+
+// spawnSync's result shape, but at `ms` the whole process tree dies (spawnSync kills only the child, leaving e.g. `node --test` running).
+// taskkill /T walks the parent links, so it must run while the child is still alive; POSIX kills the child's process group.
+export const runStep = (cmd, args, opts, ms) => new Promise((resolve) => {
+  const win = process.platform === 'win32';
+  const c = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'], detached: !win });
+  let stdout = '', stderr = '', error;
+  c.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
+  c.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
+  const timer = setTimeout(() => {
+    error = { code: 'ETIMEDOUT' };
+    if (win) spawnSync('taskkill', ['/pid', String(c.pid), '/T', '/F']);
+    else tryOr(() => process.kill(-c.pid, 'SIGKILL'));
+  }, Math.min(ms, 2 ** 31 - 1)); // a larger delay overflows setTimeout to 1 ms
+  // detached (setsid) cuts the step off from the terminal's signals: forward them to its group
+  const sigs = win ? [] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const fwd = (sig) => { tryOr(() => process.kill(-c.pid, 'SIGKILL')); process.exit(128 + constants.signals[sig]); };
+  for (const sig of sigs) process.on(sig, fwd);
+  c.on('error', (e) => { error ??= e; });
+  c.on('close', (status) => { clearTimeout(timer); for (const sig of sigs) process.off(sig, fwd); resolve({ status, stdout, stderr, error }); });
+});
+
+export const stepOut = (name, r, limit) => `${r.stdout ?? ''}${r.stderr ?? ''}${r.error?.code === 'ETIMEDOUT'
+  ? `\n${name} timed out after ${limit} s; raise the limit with DESK_CHECK_TIMEOUT=<seconds>`
+  : r.error ? r.error.message : ''}`;
+
 // ---- check: every kit test, the mod's tests and validation, the JSON configs and the kit version; one exit code ----
 async function check() {
+  const limit = checkLimit();
   // The npm-installed kit ships no test/ (package.json "files").
   const hasTests = existsSync(join(KIT, 'test'));
   if (!hasTests) console.log('skip kit tests: not shipped');
@@ -973,9 +1272,9 @@ async function check() {
   for (const [name, [cmd, ...args]] of runs) {
     // claude is a .cmd shim on Windows: it needs a shell there (which reports a missing command as 1 or 9009, not ENOENT).
     const shell = cmd === 'claude' && process.platform === 'win32';
-    const r = spawnSync(cmd, shell ? args.map((a) => `"${a}"`) : args, { encoding: 'utf8', timeout: 300e3, cwd: KIT, shell, env: home ? { ...process.env, DESK_HOME: home } : process.env });
+    const r = await runStep(cmd, shell ? args.map((a) => `"${a}"`) : args, { cwd: KIT, shell, env: home ? { ...process.env, DESK_HOME: home } : process.env }, Math.ceil(limit * 1000));
     if (cmd === 'claude' && claudeMissing(r, shell)) { console.log(`skip ${name}: ${cmd} not on PATH`); continue; }
-    const out = `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}`;
+    const out = stepOut(name, r, limit);
     // Outside a desk the context hook prints {} on purpose.
     const ctxOk = () => tryOr(() => { const o = JSON.parse(r.stdout); return home ? !!o.hookSpecificOutput.additionalContext : true; }, false);
     const ok = r.status === 0 && (name !== 'subagent-context' || ctxOk());
@@ -997,7 +1296,7 @@ async function check() {
   for (const w of layer?.warnings ?? []) console.log(`warn ${w}`);
   // A warning, not a failure: the desk works, but files `desk init`/`sync` wrote may predate this kit.
   const recorded = home && tryOr(() => config().kitVersion, undefined), installed = home && kitVersion(deskKit(home));
-  if (recorded && recorded !== installed) console.log(`warn desk.config.json kitVersion ${recorded}, installed kit ${installed}: read CHANGELOG.md, then run \`desk sync\``);
+  if (recorded && recorded !== installed) console.log(`warn desk.config.json kitVersion ${recorded}, installed kit ${installed}: read the release notes at https://github.com/klintravis/agent-desk/releases, then run \`desk sync\``);
   if (home) for (const l of tryOr(() => mergeChecks(config()), [])) console.log(l);
   console.log(bad ? `desk check: ${bad} failed` : 'desk check: all ok');
   process.exit(bad ? 1 : 0);
@@ -1036,13 +1335,21 @@ export function mergeChecks(c, exec = execFileSync) {
 // ---- main ----
 // The rest load on demand: a typo in one never breaks `desk status`.
 const lazy = (file, fn) => async (argv) => (await import(`../lib/${file}`))[fn](argv);
-const COMMANDS = { status, check, board, todo, tokens, overlap, decide, lenses: lazy('lenses.mjs', 'lenses'),
+const COMMANDS = { status, check, board, todo, tokens, overlap, decide, lenses: lazy('lenses.mjs', 'lenses'), adapter: lazy('adapter.mjs', 'adapter'),
   tidy: lazy('tidy.mjs', 'tidy'), wt: lazy('wt.mjs', 'wt'), stream: lazy('wt.mjs', 'stream'), init: lazy('init.mjs', 'initCmd'), sync: lazy('sync.mjs', 'sync'), workspace: lazy('sync.mjs', 'workspace'), settings: lazy('sync.mjs', 'settings') };
 export async function main([cmd, ...argv]) {
   if (cmd === '--version') return console.log(kitVersion());
   // The desk folder, or exit 1 outside one (the mod asks, so an installed plugin stays inert elsewhere).
   // A desk is a folder with desk.config.json: a stale DESK_HOME without one is not a desk.
-  if (cmd === 'home') { const h = findDesk(); if (h && existsSync(join(h, 'desk.config.json'))) return console.log(h); process.exit(1); }
+  if (cmd === 'home') {
+    const h = findDesk();
+    if (!h || !existsSync(join(h, 'desk.config.json'))) process.exit(1);
+    if (!argv.includes('--scratch')) return console.log(h);
+    const dir = tryOr(() => config().scratchDir, null);
+    if (!dir) process.exit(1);
+    mkdirSync(dir, { recursive: true });
+    return console.log(dir);
+  }
   if (!COMMANDS[cmd]) { console.error(`usage: desk ${Object.keys(COMMANDS).join('|')}|home ... | --version`); process.exit(1); }
   try { await COMMANDS[cmd](argv); } catch (e) { console.error(`desk ${cmd}: ${e.message}`); process.exit(1); }
 }

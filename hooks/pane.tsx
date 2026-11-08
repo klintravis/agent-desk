@@ -2,11 +2,11 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Engine, On } from 'claude-code'
 
 import type { AgentRow, DeskMeters, DeskStatus, WarmState } from '../types'
-import { bar, cacheLine, ctxLine, CTX_HINT, line, paint, tok } from './meters'
-import { prText } from './prtext.mjs'
+import { bar, cacheLine, ctxLine, CTX_HINT, line, paint } from './meters'
 import { durationOf, quotaLine } from './quota'
 import { scrub } from './redact'
-
+import type { Tone } from './statusrules.mjs'
+import { viewModel } from './viewmodel.mjs'
 // The desk pane: session rows, then `desk status` (--json), refreshed every minute and when a local file changes, beside the chat in
 // interactive sessions, or once a surface attaches. The band above the prompt counts the owner decisions in that same status and
 // warns near a full context (any session); /decide and the Decide Button run `desk decide`.
@@ -30,8 +30,10 @@ const meters = atom({ plugin: 'agent-desk', key: 'meters' } as const, {}, { shap
 const warm = atom({ plugin: 'agent-desk', key: 'warm' } as const, { off: false }, { shape: 'warm-1' })
 const style = atom({ plugin: 'agent-desk', key: 'style' } as const, null, { shape: 'style-1' })
 const agents = atom({ plugin: 'agent-desk', key: 'agents' } as const, [], { shape: 'agents-1' })
-const tab = atom({ plugin: 'agent-desk', key: 'tab' } as const, 'work', { shape: 'tab-2' })
-const TODOS = 10
+// The folded sections the owner unfolded (`todos`, `meters`); everything else is always drawn.
+const open = atom({ plugin: 'agent-desk', key: 'open' } as const, [], { shape: 'open-1' })
+// Unchecked row ids per preview decision id: every row starts checked, a new row starts checked, a gone id is ignored.
+const unpicked = atom({ plugin: 'agent-desk', key: 'unpicked' } as const, {}, { shape: 'unpicked-1' })
 export async function showMeters($: Engine, m: DeskMeters) {
   await update($, meters, () => m)
 }
@@ -106,11 +108,11 @@ const typedArgs = (args: string) => {
   const m = /^(T-\d+)\s+([\s\S]+)$/.exec(args)
   if (!m) return args.split(/\s+/).filter(Boolean)
   // m[1] and m[2] are mandatory groups of the regex.
-  return /^--pick(\s|$)/.test(m[2]!) ? [m[1]!, ...m[2]!.split(/\s+/)] : [m[1]!, m[2]!]
+  return /^--(pick|rows)(\s|$)/.test(m[2]!) ? [m[1]!, ...m[2]!.split(/\s+/)] : [m[1]!, m[2]!]
 }
 
-// `desk decide --json`: the first waiting decision, or null.
-type Decision = { id: string; title: string; context: string | null; options: { label: string; why?: string }[] }
+// `desk decide --json [T-n]`: the first waiting decision (or T-n), or null.
+type Decision = { id: string; title: string; context: string | null; options: { label: string; why?: string }[]; preview?: { id: string }[] }
 
 // $.ui.ask takes labels only, so each option's why sits in this text. The marker sits here too: on a label it would be recorded with the ruling.
 const decisionLines = (d: Decision) => [
@@ -120,22 +122,26 @@ const decisionLines = (d: Decision) => [
 ].join('\n')
 
 // A Decide press walks the waiting decisions in the engine's dialog and records each answer: a picked label as it is, text typed under Other after redaction, on one line, cut to 1000 characters. The id is the one
-// `desk decide --json` gave: the cached status's can be a minute old, and a ruling must land on the question the owner read.
+// `desk decide --json` gave, so a ruling lands on the question the owner read, not one drawn a minute ago.
 // The dialog takes 2-4 options and pads fewer with Yes/No, which would record `Yes`: the others get the toast and `/decide T-n `.
 // shortcut: a dialog the engine never settles keeps the guard set until the mod reloads; add a timeout if a live press shows that.
 let walking = false
 // quiet: a typed /decide, where the owner closing the dialog is an answer of its own and not worth a toast.
-async function ask($: Engine, quiet = false) {
+// first: the decision whose `Other…` was pressed; the walk starts there (`desk decide --json T-n`) and goes on with the rest.
+async function ask($: Engine, quiet = false, first?: string) {
   if (walking) return
   walking = true
   try {
     for (;;) {
-      const r = await runDecide($, ['--json'])
+      // The pressed decision first (null once ruled since the pane drew it), then the first waiting one.
+      let r = await runDecide($, first ? ['--json', first] : ['--json'])
+      if (first && r.ok && r.text === 'null') r = await runDecide($, ['--json'])
+      first = undefined
       if (!r.ok || !r.text) { if (r.text) $.ui.toast(r.text, { timeoutMs: 30_000 }); return }
       const d = JSON.parse(r.text) as Decision | null
       if (!d) { $.ui.toast('No owner decisions waiting.', { timeoutMs: 30_000 }); return }
-      if (d.options.length < 2 || d.options.length > 4) {
-        $.ui.toast(`${decisionLines(d)}\nAnswer: /decide ${d.id} <ruling>`, { timeoutMs: 30_000 })
+      if (d.options.length < 2 || d.options.length > 4 || d.preview?.length) {
+        $.ui.toast(`${decisionLines(d)}\n${d.preview?.length ? `${d.preview.length} rows: check them in the Desk pane checklist.\n` : ''}Answer: /decide ${d.id} <ruling>`, { timeoutMs: 30_000 })
         await $.prompt.read().then((p) => (p.text.trim() ? undefined : $.prompt.fill({ text: `/decide ${d.id} ` }))).catch(() => {})
         return
       }
@@ -161,50 +167,8 @@ const ago = (now: number, ts: number | string) => durationOf(Math.max(0, now - (
 const ctxColor = (pct: number) => (pct >= CTX_HINT ? 'red' : pct >= 60 ? 'orange' : 'green')
 // What a row names, so a scan finds it; a theme key, so it reads on light and dark. Status keeps red, orange and green.
 const ACCENT = 'suggestion'
+const TONE = { err: 'red', warn: 'orange', ok: 'green', info: ACCENT } as const
 export const quotaColor = (q: NonNullable<DeskMeters['quota']>) => ctxColor(Math.max(0, ...q.rows.map((r) => r.pct)))
-export const prColor = (p: NonNullable<DeskStatus['prs']>[number]) =>
-  p.decision === 'CHANGES_REQUESTED' ? 'red' : p.decision === 'APPROVED' && !p.unresolved && !p.sinceHead ? 'green' : 'orange'
-// A card's border: the worst status inside it, undefined when there is none.
-export const worst = (colors: readonly (string | undefined)[]) => (['red', 'orange', 'green'] as const).find((c) => colors.includes(c))
-type Branch = DeskStatus['branches'][number]
-// Where a branch stands is computed once, by `desk status --json` (branchWord in bin/desk.mjs, the rule `wt merge` uses); this only
-// gives the word a colour and a rank. rank: 0 and 1 need action, 2 is ready, 3 is in progress.
-const LOOK: Record<string, { color: string; rank: number }> = {
-  'CI failed': { color: 'red', rank: 0 }, 'fixes needed': { color: 'red', rank: 0 }, rebase: { color: 'orange', rank: 1 },
-  'needs review': { color: 'orange', rank: 1 }, 'not pushed': { color: 'orange', rank: 1 }, ready: { color: 'green', rank: 2 },
-}
-export function branchState(b: Branch): { word: string; color: string; rank: number } {
-  const word = b.state || 'CI unknown' // an older desk CLI sends no state
-  return { word, ...(LOOK[word] ?? { color: 'orange', rank: 3 }) }
-}
-// The dim second line of a branch row, empty when the state word says it all.
-// carded: the Pull requests card lists this branch, so an open PR is said there, once.
-export function branchNote(b: Branch, carded = false) {
-  const word = branchState(b).word
-  return [b.pr && !(carded && b.pr.state === 'OPEN') && prText(b.slug, b.pr), // first: the row truncates at its end
-    b.behind && `behind ${b.behind.base} by ${b.behind.n}`,
-    b.verdict && word !== 'ready' && word !== 'fixes needed' && `verdict ${b.verdict.replace(/@([0-9a-f]{7})[0-9a-f]+/, '@$1')}${b.verdictOld ? ', older commit' : ''}`,
-    (word === 'CI stale' || word === 'CI unknown') && b.ci].filter(Boolean).join(' · ')
-}
-export const branchColor = (b: Branch) => branchState(b).color
-// The count line above the tabs; null when nothing is ready or waits on someone. In-progress branches are not counted.
-export function headline(branches: readonly Branch[]) {
-  const states = branches.map(branchState).filter((x) => x.rank < 3)
-  const n = (word: string) => states.filter((x) => x.word === word).length
-  const parts = [[n('ready'), 'ready to merge'], [n('needs review'), n('needs review') === 1 ? 'needs review' : 'need review'], [n('not pushed'), 'not pushed'], [n('rebase'), 'to rebase'], [n('fixes needed'), 'fixes needed'], [n('CI failed'), 'CI failed']] as const
-  return states.length ? { text: parts.filter(([c]) => c).map(([c, w]) => `${c} ${w}`).join(' · '), color: worst(states.map((x) => x.color))! } : null
-}
-// `a + b: file, file (+1)` lines as files, most-contended first.
-// shortcut: files hidden behind `(+n)` are not counted, carry structured overlaps in the status JSON if a count looks wrong.
-export function overlapRows(lines: readonly string[]) {
-  const slugs = new Map<string, Set<string>>()
-  for (const l of lines) {
-    const m = /^(.+?) \+ (.+?): (.*)$/.exec(l)
-    if (!m) continue
-    for (const f of m[3]!.replace(/\s\(\+\d+\)$/, '').split(', ')) slugs.set(f, (slugs.get(f) ?? new Set()).add(m[1]!).add(m[2]!))
-  }
-  return [...slugs].map(([file, s]) => ({ file, n: s.size })).sort((a, b) => b.n - a.n || a.file.localeCompare(b.file))
-}
 
 export function registerPane(on: On) {
   on('command.run', { command: 'desk' }, async ($) => {
@@ -222,7 +186,10 @@ export function registerPane(on: On) {
     if (!args && (await $.session.surfaces().catch(() => [])).length) {
       const next = await runDecide($, ['--json'])
       let n = 0
-      try { n = (JSON.parse(next.text) as Decision | null)?.options.length ?? 0 } catch { /* an older CLI's refusal: the text below */ }
+      try {
+        const d = JSON.parse(next.text) as Decision | null
+        n = d?.preview?.length ? 0 : d?.options.length ?? 0 // a checklist is answered in the pane, not the dialog
+      } catch { /* an older CLI's refusal: the text below */ }
       if (next.ok && n >= 2 && n <= 4) {
         void ask($, true).catch(() => {})
         return { text: 'Decisions: answer in the dialog. If none opens, use /decide T-n <ruling> or desk decide.' }
@@ -258,117 +225,167 @@ export function registerPane(on: On) {
     const w: WarmState = await read($, warm)
     const style_ = await read($, style)
     const ag: AgentRow[] = await read($, agents)
+    const unfolded = await read($, open)
+    const off = await read($, unpicked)
     const now = await $.clock.now()
     const cols = e.props.bodyColumns
-    const open = await read($, tab)
     const me = await $.session.id().catch(() => '')
+    const v = s && viewModel(s)
     // mono: the padded labels only line up in a fixed-width face, and an editor's pane is not one by default.
     const row = (label: string, ...kids: unknown[]) => <Box key={label}><Text dimColor mono>{label.padEnd(8)}</Text>{kids as never}</Box>
-    const card = { flexDirection: 'column', paddingX: 1, borderStyle: 'round' } as const
-    const section = (title: string, kids: unknown, borderColor?: string) => <Box key={title} {...card} marginTop={1} {...(borderColor ? { borderColor } : { borderDimColor: true })}><Text size="heading" weight="semibold">{title}</Text>{kids as never}</Box>
-    // The id row of a todo: id + summary (the title when unset) and one optional label.
-    // The head is what gets cut; the label keeps its width unless it alone is wider than the pane
-    // (the card's border and padding take 4 columns, the gap 1).
-    const oneRow = (x: DeskStatus['active'][number], label = '') => {
-      const about = typeof x.summary === 'string' && x.summary ? x.summary : x.title
-      return (
-        <Box gap={1}>
-          <Box flexShrink={1}><Text weight="medium" wrap="truncate-end"><Text color={ACCENT}>{x.id}</Text> {about}</Text></Box>
-          {label ? <Box flexShrink={label.length + 5 <= cols ? 0 : 1}><Text {...(x.slug ? { color: ACCENT } : { dimColor: true })} size="footnote" wrap="truncate-end">{label}</Text></Box> : null}
-        </Box>
-      )
-    }
+    const section = (title: string, kids: unknown) => <Box key={title} flexDirection="column" marginTop={1}><Text size="heading" weight="semibold">{title}</Text>{kids as never}</Box>
+    const fold = (id: string, label: string, ...beside: unknown[]) => (
+      <Box key={id} gap={1}>
+        <Button key={id} dimColor onPress={() => void update($, open, (o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id])).catch(() => {})}>{`${unfolded.includes(id) ? '▾' : '▸'} ${label}`}</Button>
+        {beside as never}
+      </Box>
+    )
     const none = (what = 'none') => <Text dimColor>{what}</Text>
-    const count = (n: number) => (n < 1e3 ? String(n) : tok(n)) // tok rounds 350 to 0k
-    // The dot lets a status be found at a glance; the words stay so color is never the only signal.
-    const status_ = (color: string, text: string) => <Box gap={1}><Text color={color}>●</Text><Text color={color}>{text}</Text></Box>
-    const head = s && headline(s.branches)
-    const holder = (slug: string) => { const c = s?.claims.find((x) => x.slug === slug); return c && (s?.sessions?.find((x) => x.session === c.from)?.title || c.from) }
-    const loose = s?.claims.filter((c) => !s.branches.some((b) => b.slug === c.slug)) ?? []
-    const contended = overlapRows(s?.overlaps ?? [])
+    const pill = (p: { tone: Tone; text: string }, i: number) => <Box key={String(i)} backgroundColor={TONE[p.tone]} paddingX={1}><Text color="inverseText">{p.text}</Text></Box>
+    // The id row of a todo: id + summary and one optional label. The head is what gets cut; the label keeps its width unless it alone is
+    // wider than the pane (the indent takes 4 columns, the gap 1).
+    const oneRow = (x: { id: string; about: string; state?: string; next?: string }, label = '', slugged = false) => (
+      <Box key={x.id} flexDirection="column">
+        <Box gap={1}>
+          <Box flexShrink={1}><Text weight="medium" wrap="truncate-end"><Text color={ACCENT}>{x.id}</Text> {x.about}</Text></Box>
+          {label ? <Box flexShrink={label.length + 5 <= cols ? 0 : 1}><Text {...(slugged ? { color: ACCENT } : { dimColor: true })} size="footnote" wrap="truncate-end">{label}</Text></Box> : null}
+        </Box>
+        {x.state ? <Text dimColor size="footnote" wrap="truncate-end">state: {x.state}</Text> : null}
+        {x.next ? <Text size="footnote" wrap="truncate-end">next: {x.next}</Text> : null}
+      </Box>
+    )
     // Pressing writes the toggle, then repaints the status line's warm slot; a press is not a render.
     const flip = () => void update($, warm, (x) => ({ ...x, off: !x.off })).then(async () => { line.off = await warmOff($); paint($) }).catch(() => {})
     const why = w.off ? 'off for this session' : w.why?.replace(/^warm-hold: /, '') || 'idle'
-    const branchBorder = worst((s?.branches ?? []).map(branchColor)), prBorder = worst((s?.prs ?? []).map(prColor)), overlapBorder = s?.overlaps?.length ? 'orange' : undefined
-    // A closed tab hides its cards, so its worst news marks the tab; orange would be lit by any branch in progress.
-    const branchRed = branchBorder === 'red' || prBorder === 'red'
-    const tabs = s ? [['decisions', `Decisions ${s.decisions.length}`, s.decisions.length ? 'yellow' : undefined], ['work', `Work ${s.branches.length + loose.length}`, branchRed ? 'red' : undefined], ['todos', `Todos ${s.todos?.length ?? '?'}`, undefined]] : []
-    // The active todos of one branch or claim, under its row: the row already names the slug.
-    const todoRow = (x: DeskStatus['active'][number], label?: string) => (
-      <Box key={x.id} flexDirection="column">
-        {oneRow(x, label)}
-        {x.state ? <Text dimColor size="footnote" wrap="truncate-end">state: {String(x.state)}</Text> : null}
-        {x.next ? <Text size="footnote" wrap="truncate-end">next: {String(x.next)}</Text> : null}
-      </Box>
-    )
-    const todosOn = (slug: string) => s?.active.filter((x) => x.slug === slug).map((x) => todoRow(x))
+    // The drawn label, as the dialog records one; shares the dialog's guard, so two presses never start two decides.
+    const run = (argv: string[]) => {
+      if (walking) return
+      walking = true
+      void runDecide($, argv).then((r) => { if (!r.ok) $.ui.toast(r.text, { timeoutMs: 30_000 }) }).catch(() => {}).finally(() => { walking = false })
+    }
+    const pick = (id: string, label: string) => run([id, label])
+    // A preview decision: the rows as toggles, and option 1 as one Confirm for the checked ones. The CLI refuses anything else.
+    const checklist = (d: NonNullable<typeof v>['decisions'][number], why?: string) => {
+      const rows = d.preview ?? []
+      const chosen = rows.filter((r) => !off[d.id]?.includes(r.id)).map((r) => r.id)
+      return (
+        <Box key={`rows-${d.id}`} flexDirection="column">
+          {rows.map((r) => (
+            <Box key={r.id}>
+              <Button key={`row-${d.id}-${r.id}`} onPress={() => void update($, unpicked, (u) => ({ ...u, [d.id]: u[d.id]?.includes(r.id) ? u[d.id]!.filter((x) => x !== r.id) : [...(u[d.id] ?? []), r.id] })).catch(() => {})}>{`${chosen.includes(r.id) ? '☑' : '☐'} ${r.id} `}<Text dimColor size="footnote">{r.line}</Text></Button>
+            </Box>
+          ))}
+          <Box gap={1}>
+            <Button key={`confirm-${d.id}`} variant="primary" {...(chosen.length ? {} : { dimColor: true })} onPress={() => void read($, unpicked).then((u) => {
+              const ids = rows.filter((r) => !u[d.id]?.includes(r.id)).map((r) => r.id)
+              if (ids.length) run([d.id, '--rows', ids.join(','), '--pick', '1'])
+            }).catch(() => {})}>{`Confirm (${chosen.length} of ${rows.length})`}</Button>
+            {why ? <Text dimColor size="footnote" wrap="truncate-end">{why}</Text> : null}
+          </Box>
+        </Box>
+      )
+    }
     return (
       <Box flexDirection="column">
-        <Box {...card} borderDimColor>
-          {m.ctx && row('Context', <Text tabular color={ctxColor(m.ctx.pct)}>{ctxLine(m.ctx)}</Text>)}
-          {m.quota && row('Quota', <Text tabular color={quotaColor(m.quota)}>{quotaLine(m.quota)}</Text>)}
-          {m.cache !== undefined
-            ? row('Cache', <Text tabular>{cacheLine(m.cache)}</Text>, <Text dimColor> · style </Text>, <Text wrap="truncate-end">{style_ ?? 'default'}</Text>)
-            : row('Style', <Text wrap="truncate-end">{style_ ?? 'default'}</Text>)}
-          {row('Warm', <Button key="warm" onPress={flip}>{w.off ? 'off' : 'auto'}</Button>, <Text {...(w.off ? { color: 'orange' } : { dimColor: true })}> {why}</Text>)}
-          {s && row('Tokens', s.tokens ? <Text tabular wrap="truncate-end">{s.tokens.calls} calls · fresh {count(s.tokens.fresh)} · cached {count(s.tokens.cached)} · out {count(s.tokens.out)}</Text> : none('unavailable'))}
-          {s && row('Roots', s.roots.length ? <Box flexDirection="column" flexShrink={1}>{s.roots.map((r) => <Text key={r.id} dimColor wrap="truncate-end">{r.id} · {r.merge ? `${r.merge} · ` : ''}{r.kind === 'folder' ? 'folder' : `${r.defaultBranch} @${r.sha?.slice(0, 7) || '?'} · ${r.gh ? `CI ${r.gh}` : 'no CI'}`} · {r.path}</Text>)}</Box> : none())}
+        <Box gap={1}>
+          <Box flexDirection="column" flexShrink={1}>
+            {v?.trunk.map((t) => (
+              <Box key={t.id} gap={1}>
+                <Text wrap="truncate-end">{t.id} {t.branch} @{t.sha ?? '?'}</Text>
+                {t.ci ? pill({ tone: t.ci.tone, text: `CI ${t.ci.word}` }, 0) : null}
+              </Box>
+            ))}
+            {v?.kit ? <Text {...(s?.version?.outdated ? { color: 'orange' } : { dimColor: true })}>{v.kit}</Text> : null}
+          </Box>
+          <Button key="refresh" onPress={() => void refresh($).catch(() => {})}>Refresh</Button>
         </Box>
         {!s && <Text dimColor>{bad || 'Loading desk status…'}</Text>}
-        {s && bad && <Text color="red">{bad}</Text>}
-        {s?.warnings?.map((w, i) => <Text key={String(i)} color="orange">Warning: {w}</Text>)}
-        {head && <Box marginTop={1} paddingX={1}><Text color={head.color} weight="medium" wrap="truncate-end">{head.text}</Text></Box>}
-        {s && <Box marginTop={1} gap={1}>{tabs.flatMap(([id, label, mark]) => [<Button key={`tab-${id}`} {...(open === id ? { variant: 'primary' as const } : { dimColor: true })} onPress={() => void update($, tab, () => id!).catch(() => {})}>{label}</Button>, ...(mark ? [<Text key={`mark-${id}`} color={mark}>●</Text>] : [])])}</Box>}
-        {s && open === 'decisions' && section('Decisions', s.decisions.length ? <Box flexDirection="column" gap={1}>{s.decisions.map((d) => (
+        {s && bad && <Text dimColor>stale: last status kept, refresh failed</Text>}
+        {v?.warnings.map((x, i) => <Text key={String(i)} color="orange">{x}</Text>)}
+        {v && (v.attention.clear
+          ? <Box marginTop={1}><Text color="green" weight="medium">✓ All clear</Text></Box>
+          : <Box marginTop={1} gap={1} flexWrap="wrap">
+            <Text color="orange" weight="medium">▲ Needs you:</Text>
+            {v.attention.items.flatMap((i, n) => [
+              ...(n ? [<Text key={`sep-${i.text}`} dimColor>·</Text>] : []),
+              <Text key={i.text} color={TONE[i.tone]} weight="medium">{i.label}</Text>,
+            ])}
+          </Box>)}
+        {v && section('Decisions', v.decisions.length ? <Box flexDirection="column" gap={1}>{v.decisions.map((d) => (
           <Box key={d.id} flexDirection="column">
             <Text color="yellow">{d.id} {d.title}</Text>
-            {(d.options ?? []).map((o, i) => <Text key={String(i)} size="footnote">{i ? 'Or' : 'Recommended'}: {o.label}{o.why ? <Text dimColor> · {o.why}</Text> : null}</Text>)}
-          </Box>
-        ))}<Box><Button key="decide" variant="primary" onPress={() => void ask($).catch(() => {})}>{`Decide (${s.decisions.length})`}</Button></Box></Box> : none('No decisions waiting'), s.decisions.length ? 'yellow' : undefined)}
-        {s && open === 'work' && section('Open branches', s.branches.length + loose.length ? <Box flexDirection="column" gap={1}>{[...[...s.branches].sort((a, b) => branchState(a).rank - branchState(b).rank).map((b) => {
-          const st = branchState(b), who = holder(b.slug), note = branchNote(b, !!s.prs?.some((p) => p.slug === b.slug))
-          return (
-            <Box key={b.slug} flexDirection="column">
-              <Box justifyContent="space-between" gap={1}>
-                <Box flexShrink={1}><Text wrap="truncate-end"><Text weight="medium" color={ACCENT}>{b.slug}</Text> <Text color={st.color}>● {st.word}</Text>{who ? <Text dimColor> · {who}</Text> : null}</Text></Box>
-                <Box flexShrink={0}><Text dimColor mono>@{b.head.slice(0, 7)}</Text></Box>
+            {d.context ? <Text dimColor size="footnote">{d.context}</Text> : null}
+            {d.preview?.length ? checklist(d, d.options[0]?.why) : null}
+            {(d.preview?.length ? d.options.slice(1) : d.options).map((o, i) => (
+              <Box key={String(i)} gap={1}>
+                <Button key={`pick-${d.id}-${i + 1 + (d.preview?.length ? 1 : 0)}`} {...(o.recommended ? { variant: 'primary' as const } : {})} onPress={() => pick(d.id, o.label)}>{o.recommended ? `${o.label} ★` : o.label}</Button>
+                {o.why ? <Text dimColor size="footnote" wrap="truncate-end">{o.why}</Text> : null}
               </Box>
-              {note ? <Text dimColor size="footnote" wrap="truncate-end">{note}</Text> : null}
-              {todosOn(b.slug)}
-            </Box>
-          )
-        }), ...loose.map((c) => (
-          <Box key={c.slug} flexDirection="column">
-            <Text wrap="truncate-end"><Text color={ACCENT}>{c.slug}</Text> · {c.from} · claimed {ago(now, c.ts)}{c.last ? ` · last post ${ago(now, c.last)}` : ''}</Text>
-            {todosOn(c.slug)}
+            ))}
+            <Box><Button key={`other-${d.id}`} dimColor onPress={() => void ask($, false, d.id).catch(() => {})}>Other…</Button></Box>
           </Box>
-        ))]}</Box> : none(), branchBorder)}
-        {s && open === 'work' && ag.length > 0 && section('Agents', ag.map((a) => <Text key={a.id}><Text color={ACCENT}>{a.type}</Text> · {a.description} · {ago(now, a.since)}</Text>))}
-        {s && open === 'work' && s.prs && section('Pull requests', s.prs.length ? s.prs.map((p) => <Box key={p.slug}>{status_(prColor(p), `${p.slug} #${p.number} · review ${p.decision.toLowerCase().replace(/_/g, ' ')} · ${p.comments} comment(s) · ${p.unresolved} unresolved · ${p.sinceHead} new since the head commit${s.branches.find((b) => b.slug === p.slug)?.pr?.state === 'OPEN' ? ' · a person merges' : ''}`)}</Box>) : none(), prBorder)}
-        {s && open === 'work' && section('Overlaps (second to merge rebases)', s.overlaps === null ? none('unavailable') : contended.length ? [
-          ...contended.slice(0, 3).map((o) => <Text key={o.file} color="orange" wrap="truncate-end">{o.file} · {o.n} branches</Text>),
-          ...(contended.length > 3 ? [<Text key="more" dimColor>+{contended.length - 3} more</Text>] : []),
-        ] : none(), overlapBorder)}
-        {s && open === 'work' && section('Running sessions', s.sessions === null ? none('unavailable') : s.sessions.length ? <Box flexDirection="column" gap={1}>{s.sessions.map((x) => {
-          // This session's agents, when the engine lists them, are in the Agents card above: not twice.
-          const agents = ag.length && me.startsWith(x.session) ? [] : x.agents, n = agents.length
-          const foot = [x.title && x.session, n &&`${n} agent${n === 1 ? '' : 's'}`].filter(Boolean).join(' · ')
-          return (
-            <Box key={x.session} flexDirection="column">
-              <Box gap={1}>
-                <Box flexShrink={1}><Text weight="medium" wrap="truncate-end"><Text color={ACCENT}>●</Text> {x.title || x.session}</Text></Box>
-                {me.startsWith(x.session) ? <Box flexShrink={0}><Text color={ACCENT} size="footnote">this session</Text></Box> : null}
+        ))}</Box> : none('No decisions waiting'))}
+        {v && section('Branches', <Box flexDirection="column">{v.branches.length ? <Box flexDirection="column" gap={1}>{v.branches.map((g) => (
+          <Box key={g.id} flexDirection="column">
+            <Text dimColor size="footnote">{g.title}</Text>
+            {g.rows.map((b) => (
+              <Box key={b.slug} flexDirection="column">
+                <Box gap={1} flexWrap="wrap">
+                  <Text weight="medium" color={ACCENT}>{b.slug}</Text>
+                  {(b.pills.length ? b.pills : [{ tone: b.tone, text: b.word }]).map(pill)}
+                  {b.who ? <Text dimColor>{b.who}</Text> : null}
+                  {b.head ? <Text dimColor mono>{b.head}</Text> : null}
+                </Box>
+                {b.todos.map((x) => <Box key={x.id} paddingLeft={2}>{oneRow(x)}</Box>)}
               </Box>
-              {foot ? <Text dimColor size="footnote" wrap="truncate-end">{foot}</Text> : null}
-              {agents.map((a, i) => <Box key={String(i)} paddingLeft={2}><Text wrap="truncate-end"><Text color={ACCENT}>{a.type}</Text>{a.about ? ` · ${a.about}` : ''}</Text></Box>)}
+            ))}
+          </Box>
+        ))}</Box> : none()}
+          {v.teammates && (v.teammates.rows.length ? <Box flexDirection="column">
+            {fold('teammates', `Teammate PRs ${v.teammates.rows.length + v.teammates.more}`)}
+            {unfolded.includes('teammates') && v.teammates.rows.map((t, i) => <Text key={String(i)} color={TONE[t.tone]} wrap="truncate-end">{t.text}</Text>)}
+            {unfolded.includes('teammates') && v.teammates.more ? <Text dimColor>+{v.teammates.more} more</Text> : null}
+          </Box> : <Text dimColor>Teammate PRs: none</Text>)}
+        </Box>)}
+        {v && section('Sessions', <Box flexDirection="column">
+          {!v.sessions ? none('unavailable') : v.sessions.rows.length ? v.sessions.rows.map((x) => (
+            <Box key={x.id} gap={1}>
+              <Box flexShrink={1}><Text wrap="truncate-end"><Text color={ACCENT}>●</Text> {x.title}{x.agents ? ` · ${x.agents} agent${x.agents === 1 ? '' : 's'}` : ''}</Text></Box>
+              {me.startsWith(x.id) ? <Box flexShrink={0}><Text color={ACCENT} size="footnote">this session</Text></Box> : null}
             </Box>
-          )
-        })}</Box> : none())}
-        {s && open === 'todos' && section('Todos', !s.todos ? none('unavailable') : s.todos.length ? <Box flexDirection="column" gap={1}>{[
-          ...s.todos.slice(0, TODOS).map((x) => todoRow(x, [x.status !== 'open' && x.status, x.slug ? `wt:${x.slug}` : x.owner ?? x.area].filter(Boolean).join(' · '))),
-          ...(s.todos.length > TODOS ? [<Text key="more" dimColor>+{s.todos.length - TODOS} more</Text>] : []),
-        ]}</Box> : none('No open todos'))}
-        {s && <Box marginTop={1} paddingX={1}><Text dimColor size="caption">As of {s.at.slice(0, 16).replace('T', ' ')}Z</Text></Box>}
+          )) : none()}
+          {v.sessions?.more ? <Text dimColor>+{v.sessions.more} more</Text> : null}
+          {ag.map((a) => <Text key={a.id}><Text color={ACCENT}>{a.type}</Text> · {a.description} · {ago(now, a.since)}</Text>)}
+        </Box>)}
+        {v && s && <Box marginTop={1} flexDirection="column">
+          {fold('todos', `Todos ${v.todoCount}`)}
+          {unfolded.includes('todos') && (!s.todos ? none('unavailable') : v.todoGroups.length ? <Box flexDirection="column" gap={1}>{v.todoGroups.map((g) => (
+            <Box key={g.area} flexDirection="column">
+              <Text dimColor size="footnote">{g.area}</Text>
+              {g.rows.map((x) => <Box key={x.id} paddingLeft={2}>{oneRow(x, x.label, x.label.includes('wt:'))}</Box>)}
+              {g.more ? <Text dimColor>+{g.more} more</Text> : null}
+            </Box>
+          ))}</Box> : none('No open todos'))}
+        </Box>}
+        <Box marginTop={1} flexDirection="column">
+          {fold('meters', 'Meters', v ? <Text dimColor wrap="truncate-end">{v.meters.tokens}</Text> : null)}
+          {unfolded.includes('meters') && (
+            <Box flexDirection="column">
+              {m.ctx && row('Context', <Text tabular color={ctxColor(m.ctx.pct)}>{ctxLine(m.ctx)}</Text>)}
+              {m.quota && row('Quota', <Text tabular color={quotaColor(m.quota)}>{quotaLine(m.quota)}</Text>)}
+              {m.cache !== undefined
+                ? row('Cache', <Text tabular>{cacheLine(m.cache)}</Text>, <Text dimColor> · style </Text>, <Text wrap="truncate-end">{style_ ?? 'default'}</Text>)
+                : row('Style', <Text wrap="truncate-end">{style_ ?? 'default'}</Text>)}
+              {row('Warm', <Button key="warm" onPress={flip}>{w.off ? 'off' : 'auto'}</Button>, <Text {...(w.off ? { color: 'orange' } : { dimColor: true })}> {why}</Text>)}
+              {v && row('Roots', v.meters.roots.length ? <Box flexDirection="column" flexShrink={1}>{v.meters.roots.map((l) => <Text key={l} dimColor wrap="truncate-end">{l}</Text>)}</Box> : none())}
+              {v && row('Overlaps', v.meters.overlaps === null ? none('unavailable') : v.meters.overlaps.length ? <Box flexDirection="column" flexShrink={1}>{[
+                ...v.meters.overlaps.slice(0, 3).map((o) => <Text key={o.file} color="orange" wrap="truncate-end">{o.file} · {o.n} branches</Text>),
+                ...(v.meters.overlaps.length > 3 ? [<Text key="more" dimColor>+{v.meters.overlaps.length - 3} more</Text>] : []),
+              ]}</Box> : none())}
+            </Box>
+          )}
+        </Box>
+        {v && <Box marginTop={1}><Text dimColor size="caption">{v.asOf}</Text></Box>}
       </Box>
     )
   })

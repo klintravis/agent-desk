@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/comms_since",
+  "title": "comms_since",
+  "description": "Posts after cursor (from comms_read or an earlier comms_since), oldest first. With wait (seconds) the server may hold the call until a post arrives.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["cursor"],
+      "properties": {
+        "cursor": { "type": "string" },
+        "wait": { "type": "number", "minimum": 0 }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["header", "cursor", "posts"],
+      "properties": {
+        "header": { "type": "string" },
+        "cursor": { "type": "string" },
+        "posts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "ts", "kind", "slug", "text"],
+            "properties": {
+              "id": { "type": "string" },
+              "ts": { "type": "string" },
+              "kind": { "type": "string" },
+              "slug": { "type": "string" },
+              "text": { "type": "string" },
+              "author": { "type": "string" },
+              "session": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

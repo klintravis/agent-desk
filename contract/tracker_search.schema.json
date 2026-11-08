@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/tracker_search",
+  "title": "tracker_search",
+  "description": "Find tracker items. Filters combine with AND; several labels mean the item carries all of them.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "labels": { "type": "array", "items": { "type": "string" } },
+        "container": { "type": "string" },
+        "limit": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "url", "title", "status", "labels"],
+            "properties": {
+              "id": { "type": "string" },
+              "url": { "type": "string" },
+              "title": { "type": "string" },
+              "kind": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+              "status": { "type": "string" },
+              "labels": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      }
+    }
+  }
+}

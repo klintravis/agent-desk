@@ -2,12 +2,24 @@
 
 The desk's status and owner decisions in the sidebar, for people who run a desk without Claude. No AI: the extension runs the desk's own CLI and shows what it prints.
 
-Three collapsible views in the activity bar, the same panels as the Claude plugin's Desk pane, from `desk status --json`, refreshed within seconds when `todo.jsonl`, `board.jsonl` or `decisions.jsonl` changes (a file watcher, then a `--cached` run that reuses GitHub's last answers), and with a fresh GitHub round at start and every minute:
+One **Desk** view in the activity bar that mirrors the Claude plugin's Desk pane, from `desk status --json`: one page, no tabs, in the pane's colours. It refreshes within seconds when `todo.jsonl`, `board.jsonl` or `decisions.jsonl` changes (a file watcher, then a `--cached` run that reuses GitHub's last answers), and with a fresh GitHub round at start and every minute while the view is visible (and once when it is shown after a minute hidden).
 
-- **Decisions**: each waiting decision with its options and whys. A badge counts them.
-- **Work**: agents in progress (one row per branch or claim: its todos, branch and claim joined on the slug, with an icon that is green when CI passed (or the repo has no CI info) and a `MERGE` verdict covers the head of a branch that is not behind, yellow while CI runs, or CI passed but there is no `MERGE` verdict for the head or the branch is behind, red when CI failed or any other verdict covers the head, blue otherwise), Pull requests (the review state of each open PR, with `a person merges`), Overlaps (`unavailable` when the check failed) and Running sessions (Claude sessions only, read from their transcripts; `unavailable` when they cannot be read). Branches are most urgent first. Empty sections are hidden.
-- **Todos**: what is open and not in Work, active first, then by priority, each as `<id> · <status unless open> · wt:<slug>, else owner, else area`. Owner decisions and idle ideas stay out.
-- **Decide** (the Decisions toolbar button, or a press on a decision): walks the waiting decisions in a quick pick, the recommended option first and marked, each option's why under its label, and **Other…** for your own words in an input box. A choice records the option's label with `desk decide`. Closing the picker records nothing. A ruling that holds a secret is refused.
+## The view
+
+In order: the trunk line (CI of each repo's default branch), the kit version, any `Warning:` lines, the attention line (`Needs you` with `2 decisions waiting`, `1 fixes needed`; red trunk CI, unknown trunk CI and PRs asking for changes count, a ready branch does not; `All clear` otherwise), then
+
+- **Decisions**: each waiting decision with its full context and its options as buttons (the recommended one primary, each with its why). **Other** opens a field for your own words on demand. A press records the ruling in place with `desk decide`; a ruling that holds a secret, or starts with `-`, is refused. A decision with a `preview` draws its rows as checkboxes (all checked) and option 1 becomes `Confirm (k of n)`, disabled at zero, which records `desk decide T-n --rows <ids> --pick 1`; the other options and **Other** work as before.
+- **Branches**: grouped Needs action, Ready to merge, In progress; one row per branch or claim with its todos and state pills (including its pull request and a review's verdict), most urgent first; a review asking for changes puts the branch in Needs action. A branch with a GitHub pull request has an **Open PR** button and every row a **Copy** button for its slug; both are plain buttons, reachable by keyboard.
+- **Sessions** (folded): running sessions by title with their agent count.
+- **Agents**: per running session, the tree of its agents with description, type, model/effort, running or finished, and tokens. It refreshes when a session's subagents folder changes, at most every 2 seconds, and only while the view is visible.
+- **Todos** (folded, header `Todos work N · your checks M · parked K`): what is open and not on a branch, by area, the first 8 of each and `+N more`, each with its `state:` and `next:`.
+- **Tokens** (folded): today's tokens, Overlaps and Roots.
+
+The extension activates on startup (`onStartupFinished`) and a **status bar item** (`◆ 2 · ✕ 1`: decisions waiting, red items; `Desk ✓` when none, with an accessible label that spells the counts out) shows from then on; click it to focus the view. A busy bar shows on the view while it refreshes (VS Code's own progress). The activity-bar badge (decisions plus red items) only appears once the view has been opened.
+
+**Agent Desk: Set Up Desk** (command palette, outside a desk) asks for a profile (`developer` or `research`), the optional comms add-on and its folder or URL, then runs `desk init` and `desk sync` in the first workspace folder; it refuses a folder that already holds a `desk.config.json`. The comms server ships with the comms add-on fold (T-443) and is not in the kit yet. Init runs `npm install`, so it can take a few minutes.
+
+**Agent Desk: Decide** (command palette) focuses the view on its Decisions; **Refresh** is in the view's title bar.
 
 ## Needs
 
@@ -19,9 +31,19 @@ Three collapsible views in the activity bar, the same panels as the Claude plugi
 
 Download `agent-desk-vX.Y.Z.vsix` from the [GitHub release](https://github.com/klintravis/agent-desk/releases), then run `code --install-extension agent-desk-vX.Y.Z.vsix`.
 
+## Register the harnesses
+
+The vsix bundles the kit (`kit/`, made by `bundle.mjs` on `vsce package`). The setting `agentDesk.harnesses`
+(`claude`, `copilot`; user scope) says what to register. It runs on activation and when the setting or the desk folder
+changes, once per extension version; **Agent Desk: Register Harnesses** forces it.
+
+- `claude`: `claude plugin marketplace add <bundled kit>` and `plugin install agent-desk@agent-desk --scope user`; new Claude sessions pick it up. An `agent-desk` marketplace from another source is left alone, with a warning. Needs `claude` on PATH; on Windows that must be the native `claude.exe`, since an npm `claude.cmd` cannot be run from the extension.
+- `copilot`: writes `.github/agents` and `.github/skills` in the open desk (the kit's `desk sync` writer).
+- A desk's pinned kit (`node_modules/agent-desk`) wins over the bundled one. Unticking a harness uninstalls nothing. The `npm install` path still works.
+
 ## Try it from a checkout
 
-No build step. Either run it in a dev window:
+Run `node bundle.mjs` in `vscode/` first: it copies the kit the harness registration needs into `vscode/kit/`, and refuses a tree where a shipped file differs from HEAD. Then either run it in a dev window:
 
 ```
 code --extensionDevelopmentPath=<checkout>/vscode <desk folder>
@@ -34,3 +56,7 @@ cd vscode
 npx @vscode/vsce package
 code --install-extension agent-desk-<version>.vsix
 ```
+
+## More
+
+The CLI and hosts: [commands](https://github.com/klintravis/agent-desk/blob/main/docs/commands.md), [hosts](https://github.com/klintravis/agent-desk/blob/main/docs/hosts.md).

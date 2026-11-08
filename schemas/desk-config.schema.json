@@ -6,10 +6,38 @@
   "properties": {
     "$schema": { "type": "string" },
     "kitVersion": { "type": "string" },
+    "leads": { "type": "integer" },
     "worktreesDir": { "type": "string", "minLength": 1 },
     "scratchDir": { "type": "string", "minLength": 1 },
     "harnesses": { "type": "array", "items": { "enum": ["claude", "copilot"] } },
     "outputStyle": { "type": "string" },
+    "profile": { "enum": ["developer", "research"] },
+    "addons": { "type": "array", "items": { "enum": ["comms"] }, "description": "Unique entries; `loadConfig` refuses a duplicate." },
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tracker": {
+          "type": "object", "additionalProperties": false, "required": ["command"],
+          "properties": { "command": { "type": "string", "minLength": 1 }, "args": { "type": "array", "items": { "type": "string" } }, "env": { "type": "object", "additionalProperties": { "type": "string" } } }
+        },
+        "wiki": {
+          "type": "object", "additionalProperties": false, "required": ["command"],
+          "properties": { "command": { "type": "string", "minLength": 1 }, "args": { "type": "array", "items": { "type": "string" } }, "env": { "type": "object", "additionalProperties": { "type": "string" } } }
+        },
+        "comms": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["backend"],
+          "properties": {
+            "backend": { "enum": ["folder", "http"] },
+            "root": { "type": "string", "minLength": 1 },
+            "url": { "type": "string", "pattern": "^https?://" },
+            "board": { "type": "string" }
+          }
+        }
+      }
+    },
     "tasks": {
       "type": "object",
       "additionalProperties": {
@@ -58,7 +86,21 @@
           "copy": { "type": "array", "items": { "type": "string", "minLength": 1 } },
           "install": { "type": "string" },
           "build": { "type": "string" },
-          "check": { "type": "string" }
+          "check": { "type": "string" },
+          "prePush": { "type": "string", "description": "Command `desk wt finish` and `wt rebase` run in the worktree after the diff guard, right before the push (the repo check runs after the push, during the CI wait); non-zero refuses the push. Needs a kit that knows the key." },
+          "quickCheck": { "type": "string", "description": "Command the implementer runs as its final check in place of `check`; `desk wt finish` still runs `check`. Needs a kit that knows the key." },
+          "workflow": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Names of the repo's spec workflow phases, shown to agents in their start context: a skill, a command or short text each. Overlays the OpenSpec defaults when the checkout has openspec/. Needs a kit that knows the key; an older kit refuses it.",
+            "properties": {
+              "propose": { "type": "string" },
+              "apply": { "type": "string" },
+              "closeOut": { "type": "string" },
+              "check": { "type": "string" }
+            }
+          },
+          "critical": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Globs of paths whose change gets a stricter review: `desk lenses` prints a `critical` line when the diff touches one. `**` crosses `/`, `*` and `?` stay in one segment. Needs a kit that knows the key." }
         }
       }
     }

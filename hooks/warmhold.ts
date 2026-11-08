@@ -15,7 +15,7 @@ const PING_PROMPT = 'Cache keep-alive while agents run. Reply with the single wo
 
 // The cold-cache guard and auto-arm are ported from cache-tax (MIT, see THIRD-PARTY.md).
 type Hold = {
-  lastMainAt: number; since: number | null; stopped: string | null
+  lastMainAt: number; unknown: boolean; since: number | null; stopped: string | null
   armedUntil: number; ackedAt: number | null; coldPending: boolean; ctx: number; pinging: boolean
 }
 type Deps = {
@@ -26,17 +26,20 @@ type Deps = {
   off: () => Promise<boolean> // the session's keep-warm toggle (pane Warm row)
 }
 
-// A session that starts with a context already in it was resumed (or continued): its cache age is not
-// known, so it counts as cold until its first main request, and that context is what a rewrite costs.
-export const newHold = (now: number, startCtx = 0): Hold =>
-  ({ lastMainAt: startCtx >= BIG ? now - COLD_AFTER : now, since: null, stopped: null, armedUntil: 0, ackedAt: null, coldPending: false, ctx: startCtx, pinging: false })
+// A session that starts with a context already in it was resumed or reloaded. If the time of its last
+// main request was stored (`stored`), the cache age is known. Otherwise it is unknown, so it counts as
+// cold until its first main request, and that context is what a rewrite costs.
+export const newHold = (now: number, startCtx = 0, stored?: number): Hold => {
+  const unknown = stored === undefined && startCtx >= BIG
+  return { lastMainAt: stored ?? (unknown ? now - COLD_AFTER : now), unknown, since: null, stopped: null, armedUntil: 0, ackedAt: null, coldPending: false, ctx: startCtx, pinging: false }
+}
 
 // Before the user's own send: null on a warm or small cache, else what the send rewrites. Refuse
 // drops the first send per cold spell; the resend goes through (the price is then known and accepted).
 export function coldSend(h: Hold, now: number, ctx: number, refuse: boolean, off = false): { text: string; drop: boolean } | null {
   if (now - h.lastMainAt < COLD_AFTER || ctx < BIG) return null
   // A 1h cache write bills 2x base input, a read 0.1x: the rewrite costs ~20 warm turns' input.
-  const text = `cache cold for ${mins(now - h.lastMainAt - COLD_AFTER)}: this send re-writes ~${Math.round(ctx / 1e3)}k tokens, ~20x a warm turn's input`
+  const text = `${h.unknown ? 'cache age unknown after a restart' : `cache cold for ${mins(now - h.lastMainAt - COLD_AFTER)}`}: this send re-writes ~${Math.round(ctx / 1e3)}k tokens, ~20x a warm turn's input`
   if (refuse && h.ackedAt !== h.lastMainAt) {
     h.ackedAt = h.lastMainAt
     return { text: `${text}. Send it again to pay it, or /clear and start from a note.`, drop: true }
@@ -59,6 +62,7 @@ export function mainTurn(h: Hold, now: number, write: number, read: number, ctx:
 // A main-session request refreshed the cache: start counting again.
 export function mainRequest(h: Hold, now: number) {
   h.lastMainAt = now
+  h.unknown = false
   h.stopped = null
   h.since = null // an active session keeps its hold: the 4h cap counts from the last main request (pings are forks with an agentId, not main requests)
 }
@@ -99,7 +103,7 @@ export async function tick(h: Hold, d: Deps): Promise<'idle' | 'wait' | 'ping' |
   if (!r.isAnswered) h.stopped = `ping failed (${'reason' in r ? r.reason : 'no reply'})`
   // A warm ping reads the prefix and writes only its own tail; a big write means the prefix was gone.
   else if (r.usage.cache_creation_input_tokens >= 0.1 * Math.max(1, r.usage.cache_read_input_tokens)) h.stopped = 'the ping found the cache gone'
-  else h.lastMainAt = now
+  else { h.lastMainAt = now; h.unknown = false }
   d.status(h.stopped ? `warm-hold off: ${h.stopped}` : `warm-hold: pinged, read ${Math.round(r.isAnswered ? r.usage.cache_read_input_tokens / 1e3 : 0)}k from cache`)
   return 'ping'
 }

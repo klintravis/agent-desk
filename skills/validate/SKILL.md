@@ -32,7 +32,7 @@ What each kind must prove (this is the one list; the orchestrator and the valida
 - **feature**: each behaviour its spec or todo promises, on the head; its test commit (`test: ...`,
   body `red: <cmd> | exit <n>` or `red: n/a <why>`) fails on the behaviour's assertion and passes on the head.
 
-In a repo with a spec workflow, each new scenario is a claim.
+In a repo with a spec workflow, each new scenario is a claim, and its check phase must pass.
 
 ## Proving claims
 

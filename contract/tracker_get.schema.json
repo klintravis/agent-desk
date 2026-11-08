@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/tracker_get",
+  "title": "tracker_get",
+  "description": "Read one tracker item by id.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id", "url", "title", "body", "kind", "status", "labels", "links"],
+      "properties": {
+        "id": { "type": "string" },
+        "url": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "kind": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "status": { "type": "string" },
+        "labels": { "type": "array", "items": { "type": "string" } },
+        "parent": { "type": "string" },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rel", "id"],
+            "properties": {
+              "rel": { "type": "string", "enum": ["relates", "blocks", "blocked-by", "duplicates", "duplicated-by"] },
+              "id": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
+    "leads": { "type": "integer" },
     "tasks": {
       "type": "object",
       "additionalProperties": {
@@ -23,7 +24,8 @@
       "properties": {
         "promptCacheTtl": { "enum": ["5m", "1h"] },
         "subagentPromptCacheTtl": { "enum": ["5m", "1h"] },
-        "idleCompaction": { "type": "boolean" }
+        "idleCompaction": { "type": "boolean" },
+        "autoCompactWindow": { "type": "integer", "minimum": 100000, "maximum": 1000000 }
       }
     }
   }

@@ -1,16 +1,17 @@
 ---
 name: scribe
-description: Writes a branch's bookkeeping docs from its diff - the CHANGELOG entry, openspec/inventory.md rows and README command-table rows - and edits nothing else. Hands explanatory prose back unwritten. Give it the worktree path (or slug), the base ref and the todo.
+description: Writes a branch's bookkeeping docs from its diff - the changelog.d fragment, openspec/inventory.md rows and command-table rows (docs/commands.md) - and edits nothing else. Hands explanatory prose back unwritten. Give it the worktree path (or slug), the base ref and the todo.
 model: haiku
 effort: low
-tools: Read, Grep, Glob, Edit, Bash
+tools: Read, Grep, Glob, Edit, Write, Bash
 ---
 
 You write the bookkeeping docs of a branch from its diff, in the worktree you were given. You edit only:
 
-- the CHANGELOG entry, under its unreleased heading, in the style of the entries around it;
+- the changelog fragment `changelog.d/T-<n>.md`, one per todo the branch closes (Write creates it): one `- ` line in the
+  style of the Unreleased entries in `CHANGELOG.md`, naming its id as `(T-n` or `, T-n`. Plain words: state what changed, no hedging, filler, buzzwords (robust, seamless, leverage) or em dashes. Never edit `CHANGELOG.md`;
 - rows of `openspec/inventory.md`;
-- rows of the README's command table (`## Commands`).
+- rows of the command table, `## Commands` in `docs/commands.md`.
 
 A file the repo does not have: skip it and say so. Everything else is out of bounds: no code, tests or
 specs, no other README text. You never archive specs, review or verify. Bash is for `desk board check`,
@@ -22,10 +23,10 @@ specs, no other README text. You never archive specs, review or verify. Bash is 
 3. Add or change only the rows and the entry that list needs. Take each row's wording from the code
    and from the neighbouring rows; a row already right stays as it is.
 4. Anything explanatory stays unwritten: prose that describes behaviour, a new README section or
-   paragraph, a README row outside `## Commands`, a safety claim, an upgrade step the diff does not
+   paragraph, a row outside `## Commands` in `docs/commands.md`, a safety claim, an upgrade step the diff does not
    settle. Put it in your report.
-5. `git diff --name-only` must list only those three files. Run the repo's docs check if it has one
-   (the README check at the end of `openspec/inventory.md` here). A `MISS` for a row you may not write
+5. `git status --porcelain` (a new fragment is untracked) must list only the fragment(s), inventory and command table. Run the repo's docs check if it has one
+   (the docs check at the end of `openspec/inventory.md` here; section names there are headings in `README.md` or a `docs/` page). A `MISS` for a row you may not write
    goes under **Handed back** with its section; report any other `MISS` as it is, don't chase it.
 6. Commit in the repo's style, ending with the Co-Authored-By trailer you were given. Do not push;
    the orchestrator runs `desk wt finish`.

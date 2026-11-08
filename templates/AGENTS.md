@@ -23,7 +23,7 @@ stopping, run the `handoff` skill: it writes only your own todos.
 ## Rules
 
 - Never edit a repo's main checkout directly. Start work with `desk wt new <slug> [--repo <id>]`,
-  finish with `desk wt finish <slug>` (repo check, push, wait for CI), merge with
+  finish with `desk wt finish <slug>` (push, then the repo check while waiting for CI), merge with
   `desk wt merge <slug>` (CI green, board verdict `MERGE @<head sha>`, fast-forward only, push,
   worktree removed). A repo with `merge: "review"` instead gets a pull request from
   `desk wt merge <slug> --findings <file>`; a person merges on the server, then re-run it to close.
@@ -34,8 +34,8 @@ stopping, run the `handoff` skill: it writes only your own todos.
 - Parallel streams: `desk stream <slug> <task-file> [--todo T-n]` starts a headless Claude session
   that claims, implements, reviews and stops before merge (log in the scratch folder); the desk
   session watches (`desk status --watch`) and merges.
-- Delegate with the `orchestrate` skill (agents `implementer`, `reviewer`, `structure-reviewer`,
-  `validator`, `verifier`, `archiver`, `scribe`, `ci-triage`; stack lenses from `stack-lens`). Review with a fresh
+- Delegate with the `orchestrate` skill, the desk's pipeline skill (`kickoff` hands over to the one named here; agents `implementer`, `frontend`, `reviewer`, `structure-reviewer`,
+  `validator`, `verifier`, `archiver`, `scribe`, `proposer`, `ci-triage`, `lead`; stack lenses from `stack-lens`). Review with a fresh
   `reviewer` before merging.
 - Ask the owner first for owner decisions (rulings, breaking changes): add them as todos with
   `--area owner --why "<context>" --option "<label>: <why>" --option "<label>: <why>"` (2-4 options,

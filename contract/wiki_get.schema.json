@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/wiki_get",
+  "title": "wiki_get",
+  "description": "Read one wiki page, the latest version unless version is given. body is markdown.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "version": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id", "version", "title", "body", "url"],
+      "properties": {
+        "id": { "type": "string" },
+        "version": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "url": { "type": "string" },
+        "parent": { "type": "string" }
+      }
+    }
+  }
+}

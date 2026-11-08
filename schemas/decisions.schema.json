@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "decisions.jsonl line",
-  "description": "One owner ruling. Written by `desk decide T-n <ruling>` and by the NEXT.md migration in `desk sync` (source NEXT.md).",
+  "description": "One owner ruling. Written by `desk decide T-n <ruling>`; records from the removed 0.3.0 NEXT.md migration carry source NEXT.md.",
   "type": "object",
   "required": ["ts", "from", "text"],
   "additionalProperties": false,
@@ -13,6 +13,7 @@
     "todo": { "type": "string", "pattern": "^T-\\d+$" },
     "title": { "type": "string" },
     "text": { "type": "string", "minLength": 1 },
-    "source": { "type": "string" }
+    "rows": { "type": "array", "description": "The preview rows selected with option 1 (`desk decide T-n --rows ...`), in preview order.", "items": { "type": "string", "minLength": 1 } },
+    "source":{ "type": "string" }
   }
 }

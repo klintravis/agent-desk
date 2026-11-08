@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/wiki_publish",
+  "title": "wiki_publish",
+  "description": "Create or update one wiki page by stable key. body is markdown. Optional for adapters.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["key", "space", "title", "body"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "space": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "parentKey": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "expectVersion": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id", "version", "url"],
+      "properties": {
+        "id": { "type": "string" },
+        "version": { "type": "integer", "minimum": 1 },
+        "url": { "type": "string" }
+      }
+    }
+  }
+}

@@ -1,2 +1,3 @@
 * text=auto eol=lf
 CHANGELOG.md merge=union
+openspec/inventory.md merge=union

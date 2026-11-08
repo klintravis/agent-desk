@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Docs drift check: README.md (and openspec/inventory.md) against the code. No model, no dependencies.
+// Docs drift check: README.md and docs/*.md (and openspec/inventory.md) against the code. No model, no dependencies.
 // `node scripts/docs-check.mjs [<checkout>]` prints each gap and exits 1 if there is one.
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, posix } from 'node:path';
 import { isMain, parseJson } from '../lib/config.mjs';
 
 const lines = (s) => s.split(/\r?\n/);
@@ -13,7 +13,7 @@ const kebab = (s) => s.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
 const slug = (h) => h.toLowerCase().replace(/`/g, '').replace(/[^\w\s-]/g, '').trim().replace(/\s/g, '-');
 const noComments = (s) => lines(s).filter((l) => !/^\s*\/\//.test(l)).join('\n');
 // Drop fenced blocks and inline code.
-const prose = (s) => { let fence = false; return lines(s).map((l) => /^\s*(```|~~~)/.test(l) ? (fence = !fence, '') : fence ? '' : l.replace(/`[^`]*`/g, '')).join('\n'); };
+export const prose = (s) => { let fence = false; return lines(s).map((l) => /^\s*(```|~~~)/.test(l) ? (fence = !fence, '') : fence ? '' : l.replace(/`[^`]*`/g, '')).join('\n'); };
 const FN = /^(?:export )?(?:async )?function (\w+)\(/gm;
 // Top-level function: its line to the next line that is exactly `}` (a one-line function is its line).
 function body(src, name) {
@@ -58,15 +58,21 @@ const tableRows = (text) => lines(text).filter((l) => l.startsWith('|') && !/^\|
 export function gaps(root) {
   const out = [], rd = (f) => readFileSync(join(root, f), 'utf8');
   if (!existsSync(join(root, 'README.md'))) return [`README.md: missing in ${root}`];
-  const f = 'README.md', text = rd(f);
+  // README.md plus docs/*.md (not recursive): file name (relative to root, `/`) -> text.
+  const pages = { 'README.md': rd('README.md') };
+  if (existsSync(join(root, 'docs'))) for (const x of readdirSync(join(root, 'docs')).filter((n) => n.endsWith('.md')).sort()) pages[`docs/${x}`] = rd(`docs/${x}`);
+  const names = Object.keys(pages), all = Object.values(pages).join('\n');
+  const where = names.length > 1 ? 'README.md or docs/' : 'README.md';
   const min = existsSync(join(root, 'package.json')) ? /(\d+)/.exec(parseJson(rd('package.json')).engines?.node ?? '')?.[1] : undefined;
-  for (const m of prose(text).matchAll(/\]\(([^)\s]+)/g)) {
-    const h = m[1], p = h.replace(/[#?].*$/, '');
-    if (/^[a-z][a-z0-9+.-]*:/i.test(h) || h.startsWith('#') || !p) continue;
-    if (!existsSync(join(root, p))) out.push(`${f}: broken link ${h}`);
+  for (const [f, t] of Object.entries(pages)) {
+    for (const m of prose(t).matchAll(/\]\(([^)\s]+)/g)) {
+      const h = m[1], p = h.replace(/[#?].*$/, '');
+      if (/^[a-z][a-z0-9+.-]*:/i.test(h) || h.startsWith('#') || !p) continue;
+      if (!existsSync(join(root, posix.dirname(f), p))) out.push(`${f}: broken link ${h}`);
+    }
+    for (const m of t.matchAll(/Node(?:\.js)? (\d+)(?: or (?:later|newer|above)|\+)/g))
+      if (min && m[1] !== min) out.push(`${f}: says "${m[0]}", package.json engines say ${parseJson(rd('package.json')).engines.node}`);
   }
-  for (const m of text.matchAll(/Node(?:\.js)? (\d+)(?: or (?:later|newer|above)|\+)/g))
-    if (min && m[1] !== min) out.push(`${f}: says "${m[0]}", package.json engines say ${parseJson(rd('package.json')).engines.node}`);
   if (!existsSync(join(root, 'bin/desk.mjs'))) return out;
 
   const bin = noComments(rd('bin/desk.mjs')), inv = existsSync(join(root, 'openspec/inventory.md')) ? rd('openspec/inventory.md') : null;
@@ -77,17 +83,21 @@ export function gaps(root) {
   const srcs = {}; // file -> source without comment lines
   for (const d of ['bin', 'lib']) for (const f of readdirSync(join(root, d)).filter((x) => x.endsWith('.mjs'))) srcs[`${d}/${f}`] = noComments(rd(`${d}/${f}`));
 
-  // README: the Commands table.
-  const L = lines(text), at = L.indexOf('## Commands');
+  // The Commands table: the `## Commands` line of exactly one file.
+  const holders = names.filter((n) => lines(pages[n]).includes('## Commands'));
+  if (holders.length !== 1) return [...out, `## Commands is ${holders.length ? `in ${holders.join(', ')}` : `in no file of ${where}`}; it must be in exactly one file`];
+  const cf = holders[0], L = lines(pages[cf]), at = L.indexOf('## Commands');
   const end = L.findIndex((l, k) => k > at && l.startsWith('## '));
+  // A row's anchors: `(#a)` in the table's file, or `(<path>.md#a)` in the named file.
+  const anchorsOf = (line) => [...line.matchAll(/\(([^)#\s:]*\.md)?#([\w-]+)\)/g)].map((m) => ({ file: m[1] ? posix.join(posix.dirname(cf), m[1]) : cf, a: m[2], ref: `${m[1] ?? ''}#${m[2]}` }));
   const rows = tableRows(L.slice(at, end < 0 ? undefined : end).join('\n')).map((line) => {
     const cell = cellOf(line);
-    return { line, toks: [...cell.matchAll(/`desk ([^\s`]+)([^`]*)`/g)].map((m) => ({ name: m[1], rest: m[2].trim() })).filter((t) => t.name !== '<command>'), anchors: [...line.matchAll(/\(#([\w-]+)\)/g)].map((m) => m[1]) };
+    return { line, toks: [...cell.matchAll(/`desk ([^\s`]+)([^`]*)`/g)].map((m) => ({ name: m[1], rest: m[2].trim() })).filter((t) => t.name !== '<command>'), anchors: anchorsOf(line) };
   }).filter((r) => r.toks.length);
   const rowsOf = (c) => rows.filter((r) => r.toks.some((t) => t.name === c));
   const tabled = new Set(rows.flatMap((r) => r.toks.map((t) => t.name)));
-  for (const c of known) if (!tabled.has(c)) out.push(`desk ${c}: in bin/desk.mjs, not in the Commands table of README.md`);
-  for (const c of tabled) if (!known.has(c)) out.push(`desk ${c}: in the Commands table of README.md, not in bin/desk.mjs`);
+  for (const c of known) if (!tabled.has(c)) out.push(`desk ${c}: in bin/desk.mjs, not in the Commands table of ${cf}`);
+  for (const c of tabled) if (!known.has(c)) out.push(`desk ${c}: in the Commands table of ${cf}, not in bin/desk.mjs`);
 
   // Actions: `usage: desk <cmd> a|b|c` strings, against the second word of the command's cell.
   // shortcut: an action missing from the usage string goes unseen; upgrade if dispatch becomes a table.
@@ -103,20 +113,25 @@ export function gaps(root) {
   const docLists = (c) => rowsOf(c).flatMap((r) => r.toks.filter((t) => t.name === c).map((t) => t.rest.split(/\s/)[0].split('|')).filter((w) => w.every((x) => /^[\w-]+$/.test(x))));
   for (const [c, { file, acts }] of Object.entries(usage)) {
     const doc = docLists(c).flat();
-    for (const a of acts) if (!doc.includes(a)) out.push(`desk ${c} ${a}: in ${file}, not in the Commands table of README.md`);
-    for (const a of doc) if (!acts.has(a) && !a.startsWith('--')) out.push(`desk ${c} ${a}: in the Commands table of README.md, not in ${file}`);
+    for (const a of acts) if (!doc.includes(a)) out.push(`desk ${c} ${a}: in ${file}, not in the Commands table of ${cf}`);
+    for (const a of doc) if (!acts.has(a) && !a.startsWith('--')) out.push(`desk ${c} ${a}: in the Commands table of ${cf}, not in ${file}`);
   }
   // Without a usage string only a pipe list counts: one word may be a value, `--a|--b` are flags.
   for (const c of tabled) {
     const lists = known.has(c) && !usage[c] ? docLists(c).filter((w) => w.length > 1).map((w) => w.filter((x) => !x.startsWith('--'))).filter((w) => w.length) : [];
-    if (lists.length) out.push(`desk ${c}: README.md lists actions ${lists.flat().join('|')}, but no usage string in bin/ or lib/ names them`);
+    if (lists.length) out.push(`desk ${c}: ${cf} lists actions ${lists.flat().join('|')}, but no usage string in bin/ or lib/ names them`);
   }
 
   // Flags: the code's flags are in the command's row or in a README section the row links.
-  const heads = []; // [level, slug, line index]
-  let fence = false;
-  L.forEach((l, i) => { if (/^\s*(```|~~~)/.test(l)) fence = !fence; const h = !fence && /^(#+) (.*)/.exec(l); if (h) heads.push([h[1].length, slug(h[2]), i]); });
-  const section = (a) => { const k = heads.findIndex((h) => h[1] === a); if (k < 0) return null; const n = heads.find((h, j) => j > k && h[0] <= heads[k][0]); return L.slice(heads[k][2], n?.[2]).join('\n'); };
+  const section = ({ file, a }) => {
+    const T = lines(pages[file] ?? ''), heads = []; // [level, slug, line index]
+    let fence = false;
+    T.forEach((l, i) => { if (/^\s*(```|~~~)/.test(l)) fence = !fence; const h = !fence && /^(#+) (.*)/.exec(l); if (h) heads.push([h[1].length, slug(h[2]), i]); });
+    const k = heads.findIndex((h) => h[1] === a);
+    if (k < 0) return null;
+    const n = heads.find((h, j) => j > k && h[0] <= heads[k][0]);
+    return T.slice(heads[k][2], n?.[2]).join('\n');
+  };
   const flagMap = {};
   for (const { cmd, file, fn } of cmds) {
     if (cmd === 'todo') continue;
@@ -126,17 +141,27 @@ export function gaps(root) {
     let docs = '';
     for (const r of rowsOf(cmd)) {
       docs += r.line + '\n';
-      for (const a of r.anchors) { const s = section(a); if (s == null) out.push(`desk ${cmd}: README.md links #${a} in the Commands table, but no heading matches`); else docs += s + '\n'; }
+      for (const a of r.anchors) { const s = section(a); if (s == null) out.push(`desk ${cmd}: ${cf} links ${a.ref} in the Commands table, but no heading matches`); else docs += s + '\n'; }
     }
-    for (const f of fl) if (!has(docs, f)) out.push(`desk ${cmd}: ${f} in ${file}, not in README.md`);
+    for (const f of fl) if (!has(docs, f)) out.push(`desk ${cmd}: ${f} in ${file}, not in ${where}`);
     for (const r of rowsOf(cmd)) for (const t of r.toks.filter((x) => x.name === cmd))
-      for (const f of t.rest.match(/--[\w-]+/g) ?? []) if (!fl.includes(f)) out.push(`desk ${cmd}: ${f} in README.md, not in ${file}`);
+      for (const f of t.rest.match(/--[\w-]+/g) ?? []) if (!fl.includes(f)) out.push(`desk ${cmd}: ${f} in ${cf}, not in ${file}`);
   }
 
   if (!inv) return [...out, 'openspec/inventory.md: missing'];
-  // Inventory: its literals are in README.md, and the code's items are in its first column.
+  // Inventory: its literals are in README.md or a docs page, and the code's items are in its first column.
+  // `merge=union` keeps both rows when two branches edit one row: a first cell twice in one table is a gap.
+  let seen = new Set();
+  const IL = lines(inv);
+  IL.forEach((l, i) => {
+    if (!l.startsWith('|') || /^\|[-|: ]+$/.test(l)) return;
+    if (/^\|[-|: ]+$/.test(IL[i + 1] ?? '')) return void (seen = new Set());
+    const key = cellOf(l);
+    if (seen.has(key)) out.push(`openspec/inventory.md: duplicate row ${key}`);
+    seen.add(key);
+  });
   const first = tableRows(inv).map(cellOf).map((c) => /^`([^`]*)`/.exec(c)?.[1]).filter((x) => x != null);
-  for (const lit of first) if (!has(text, lit)) out.push(`${lit}: in openspec/inventory.md, not in README.md`);
+  for (const lit of first) if (!has(all, lit)) out.push(`${lit}: in openspec/inventory.md, not in ${where}`);
   const items = new Set(first);
   for (const c of known) if (!items.has(`desk ${c}`)) out.push(`desk ${c}: in bin/desk.mjs, not in openspec/inventory.md`);
   for (const [c, a, file] of actions) if (!items.has(`${c} ${a}`)) out.push(`${c} ${a}: in ${file}, not in openspec/inventory.md`);

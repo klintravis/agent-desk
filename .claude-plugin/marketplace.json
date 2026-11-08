@@ -1,7 +1,7 @@
 {
   "name": "agent-desk",
   "owner": { "name": "agent-desk contributors" },
-  "metadata": { "description": "agent-desk: the desk plugin (skills, agents, mod) for parallel agent sessions." },
+  "metadata": { "description": "agent-desk plugins for parallel agent sessions: the desk plugin (skills, agents, mod) and any further plugins listed here." },
   "plugins": [
     { "name": "agent-desk", "source": "./", "description": "Desk skills, agents and mod: prune, warm-hold, edit guard, Desk pane, /decide" }
   ]

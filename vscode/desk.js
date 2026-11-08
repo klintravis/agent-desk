@@ -1,23 +1,30 @@
 // Everything of the extension that is not VS Code glue: `npm test` loads this without VS Code.
 // The desk's own CLI decides; this runs it and reads what it prints.
 const { execFile } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
 const { existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const STATUS_VERSION = 2;
-const kit = (desk) => join(desk, 'node_modules', 'agent-desk');
+// The desk's own pin wins, so the CLI matches what the desk runs; else the kit bundled in the extension. `bundled` is a parameter so tests ignore a local vscode/kit.
+const BUNDLED = join(__dirname, 'kit');
+// The probe is lib/config.mjs deskKit's: package.json.
+const kitDir = (desk, bundled = BUNDLED) => {
+  const pinned = join(desk, 'node_modules', 'agent-desk');
+  return existsSync(join(pinned, 'package.json')) ? pinned : bundled;
+};
 
 // The first root: the generated .code-workspace lists the desk first, and VS Code needs it as a root anyway.
 const findDesk = (folders) => folders.find((f) => existsSync(join(f, 'desk.config.json'))) ?? null;
 
 // No shell: a ruling is the owner's text and must stay one argv element.
-function run(desk, args) {
-  const bin = join(kit(desk), 'bin', 'desk.mjs');
-  if (!existsSync(bin)) return Promise.reject(new Error(`${bin} is missing: run npm install in the desk folder.`));
+function run(desk, args, bundled, timeout = 45e3) {
+  const bin = join(kitDir(desk, bundled), 'bin', 'desk.mjs');
+  if (!existsSync(bin)) return Promise.reject(new Error(`${bin} is missing: run npm install in the desk folder or reinstall the extension.`));
   // `desk` reads this id as the author: a press here is the owner's, even in a VS Code started from a Claude session.
   const { CLAUDE_CODE_SESSION_ID, ...env } = process.env;
-  const options = { cwd: desk, env: { ...env, DESK_HOME: desk }, timeout: 45e3, maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: 'utf8' };
+  const options = { cwd: desk, env: { ...env, DESK_HOME: desk }, timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: 'utf8' };
   return new Promise((resolve, reject) => execFile('node', [bin, ...args], options, (err, stdout, stderr) => {
     if (!err) return resolve(stdout);
     reject(new Error(err.code === 'ENOENT' ? 'node is not on PATH: the desk CLI needs Node 20 or newer.' : (stderr || err.message).trim()));
@@ -32,95 +39,88 @@ function parseStatus(stdout) {
   return s;
 }
 
-const lines = (...parts) => parts.filter(Boolean).join('\n');
-const icon = (id, color) => ({ id, color });
-const section = (key, title, children, open = true, ic) => ({ id: key, label: `${title} (${children.length})`, children, open, icon: ic });
+const githubUrl = (u) => typeof u === 'string' && u.startsWith('https://github.com/'); // the trust boundary: the only check that gates opening a URL (hooks/viewmodel.mjs has its own, for showing the button); do not dedupe
 
-// The colour of the state word `desk status --json` computes per branch (branchWord in bin/desk.mjs); nothing is decided here.
-const COLOUR = { 'CI failed': 'red', 'fixes needed': 'red', ready: 'green', 'CI running': 'yellow', 'needs review': 'yellow', 'not pushed': 'yellow', rebase: 'yellow' };
-const branchState = (b) => COLOUR[b.state] ?? 'blue';
-const STATE = { red: icon('error', 'charts.red'), green: icon('pass', 'charts.green'), yellow: icon('sync', 'charts.yellow'), blue: icon('circle-large-filled', 'charts.blue') };
+// ---- The webview: its page and the one place its messages are trusted ----
+const nonce = () => randomBytes(16).toString('base64');
 
-// Most urgent first, as the pane orders its branches; 3 is in progress, 4 a claim with no branch.
-const RANK = { 'CI failed': 0, 'fixes needed': 0, rebase: 1, 'needs review': 1, 'not pushed': 1, ready: 2 };
-// The pane's rule (prColor in hooks/pane.tsx) for a pull request's review.
-const prColour = (p) => (p.decision === 'CHANGES_REQUESTED' ? 'red' : p.decision === 'APPROVED' && !p.unresolved && !p.sinceHead ? 'green' : 'orange');
-const PR = { red: icon('error', 'charts.red'), green: icon('pass', 'charts.green'), orange: icon('circle-large-filled', 'charts.orange') };
+// Holds no desk text: the model reaches the page by postMessage and the client sets it with textContent.
+const page = ({ nonce: n, cspSource, scriptUri, styleUri }) => `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${n}'; style-src ${cspSource} 'nonce-${n}'">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${styleUri}" nonce="${n}">
+</head>
+<body>
+<script nonce="${n}" src="${scriptUri}"></script>
+</body>
+</html>`;
 
-const todoTip = (t) => [`${t.id} ${t.title}`, t.state && `state: ${t.state}`, t.next && `next: ${t.next}`];
+const MAX = { id: 32, slug: 256, ruling: 2000, row: 40, rows: 500 };
+const str = (v, max) => typeof v === 'string' && v.length <= max;
+let recording = false;
 
-// One row per branch or claim, with the active todos on that slug. Any other active todo is in `s.todos`.
-function workRows(s) {
-  const by = new Map();
-  const row = (key) => by.get(key) ?? by.set(key, { key, todos: [] }).get(key);
-  for (const b of s.branches) row(b.slug).branch = b;
-  for (const c of s.claims) row(c.slug).claim = c;
-  for (const t of s.active) by.get(t.slug)?.todos.push(t);
-  const rank = ({ branch: b }) => (b ? RANK[b.state] ?? 3 : 4);
-  const carded = new Set((s.prs ?? []).map((p) => p.slug)); // the Pull requests section says an open PR, once
-  return [...by.values()].sort((x, y) => rank(x) - rank(y)).map(({ key, todos, branch: b, claim: c }) => {
-    const one = todos.length === 1 ? todos[0] : null;
-    const detail = b
-      ? [b.state, b.behind && `behind ${b.behind.base} by ${b.behind.n}`, b.pr && !(carded.has(key) && b.pr.state === 'OPEN') && `PR #${b.pr.number} ${b.pr.state}`].filter(Boolean).join(' · ')
-      : 'claimed';
-    return {
-      id: `work:${key}`, label: one ? one.summary || one.title || key : key, icon: STATE[b ? branchState(b) : 'blue'],
-      description: todos.length > 1 ? [`${todos.length} todos`, detail].filter(Boolean).join(' · ') : detail,
-      tooltip: lines(...(one ? todoTip(one) : []), b && `branch ${key} @${b.head.slice(0, 7)}: ${b.ci}; verdict: ${b.verdict ?? 'none'}`, c && `held by ${c.from}`),
-      children: todos.length > 1 ? todos.map((t) => ({ id: `todo:${t.id}`, label: t.summary || t.title || t.id, description: t.id, tooltip: lines(...todoTip(t)) })) : [],
-    };
-  });
+// The webview is untrusted: only these four shapes act, and every id, slug and URL comes from the host's own status.
+// Returns null (not one of the four messages), { did: 'refresh' | 'recorded' | 'opened' | 'copied' } or { error } for the view to show: a decide, openPr or copySlug always answers, so the view unlocks.
+async function onMessage(msg, { status, desk, openExternal, clipboard }) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
+  switch (msg.type) {
+    case 'refresh':
+      return { did: 'refresh' };
+    case 'decide': {
+      const { id, ruling, rows } = msg;
+      // Rows, when sent, win over the ruling: the CLI re-checks every row against the preview; these caps keep one argv element sane.
+      let argv = null, text = null;
+      if (rows !== undefined) {
+        if (Array.isArray(rows) && rows.length > 0 && rows.length <= MAX.rows && rows.every((r) => str(r, MAX.row) && /^[^,\s]+$/.test(r))) argv = ['decide', id, '--rows', rows.join(','), '--pick', '1'];
+      } else if (str(ruling, MAX.ruling) && ruling.trim()) text = ruling;
+      if (!str(id, MAX.id) || (!argv && text === null)) return { error: 'Nothing recorded.' };
+      if (!status?.decisions?.some((d) => d.id === id)) return { error: 'That decision no longer waits: nothing recorded.' };
+      if (text?.startsWith('-')) return { error: 'A ruling cannot start with -: nothing recorded.' };
+      if (recording) return { error: 'A ruling is still recording: nothing recorded.' };
+      recording = true;
+      try {
+        await (argv ? run(desk, argv) : record(desk, id, text));
+        return { did: 'recorded', id };
+      } catch (e) {
+        return { error: e.message };
+      } finally { recording = false; }
+    }
+    case 'openPr': {
+      const url = str(msg.slug, MAX.slug) && status?.branches?.find((b) => b.slug === msg.slug)?.pr?.url;
+      if (!githubUrl(url)) return { error: 'Nothing opened.' };
+      await openExternal(url);
+      return { did: 'opened', url };
+    }
+    case 'copySlug': {
+      const known = str(msg.slug, MAX.slug) && (status?.branches?.some((b) => b.slug === msg.slug) || status?.claims?.some((c) => c.slug === msg.slug));
+      if (!known) return { error: 'Nothing copied.' };
+      await clipboard(msg.slug);
+      return { did: 'copied', slug: msg.slug };
+    }
+    default:
+      return null;
+  }
 }
-
-const TODO = { active: icon('circle-large-filled', 'charts.blue'), blocked: icon('circle-slash', 'charts.orange'), open: icon('circle-large-outline') };
-
-// The status as plain tree rows, one list per view. VS Code draws strings as text, so desk text cannot inject anything.
-function statusTree(s) {
-  const decisions = s.decisions.map((d) => ({
-    id: `decision:${d.id}`, label: `${d.id} ${d.title}`, tooltip: 'Press to walk the waiting decisions', decide: true, open: true, icon: icon('question', 'charts.orange'),
-    children: (d.options ?? []).map((o, i) => ({ id: `option:${d.id}:${i}`, label: o.label, description: [!i && 'Recommended', o.why].filter(Boolean).join(' · '), tooltip: o.why })),
-  }));
-  // The pane's order: branches and claims, Pull requests, Overlaps, Running sessions (its Agents card is the engine's, not in the status).
-  const work = [
-    ...workRows(s),
-    section('prs', 'Pull requests', (s.prs ?? []).map((p) => ({
-      id: `pr:${p.slug}`, label: `${p.slug} #${p.number}`, icon: PR[prColour(p)],
-      description: `review ${p.decision.toLowerCase().replace(/_/g, ' ')} · ${p.comments} comment(s) · ${p.unresolved} unresolved · ${p.sinceHead} new since the head commit${s.branches.find((b) => b.slug === p.slug)?.pr?.state === 'OPEN' ? ' · a person merges' : ''}`,
-    })), true),
-    s.overlaps === null ? { id: 'overlaps', label: 'Overlaps (unavailable)', children: [], tooltip: 'The overlap check failed' }
-      : section('overlaps', 'Overlaps', (s.overlaps ?? []).map((text, i) => ({ id: `overlap:${i}`, label: text })), false, icon('warning', 'editorWarning.foreground')),
-    // Slugs stay out of a session row: its branch or claim row shows them.
-    s.sessions === null ? { id: 'sessions', label: 'Running sessions (unavailable)', children: [], tooltip: 'The session transcripts could not be read' }
-      : section('sessions', 'Running sessions', (s.sessions ?? []).map((x) => ({
-        id: `session:${x.session}`, label: x.title || x.session, icon: icon('broadcast', 'charts.blue'),
-        description: x.agents.length ? `${x.agents.length} agent${x.agents.length > 1 ? 's' : ''}` : undefined,
-        tooltip: lines(x.title ? `${x.title} (${x.session})` : x.session),
-        children: x.agents.map((a, i) => ({ id: `agent:${x.session}:${i}`, label: a.type, description: a.about || undefined })),
-      })), true),
-  ].filter((n) => n.id.startsWith('work:') || n.children.length || s.sessions === null && n.id === 'sessions' || s.overlaps === null && n.id === 'overlaps');
-  const todos = s.todos.map((t) => ({
-    id: `todo:${t.id}`, label: t.summary || t.title || t.id, icon: TODO[t.status] ?? TODO.open, tooltip: lines(...todoTip(t)),
-    // The pane's label (status, then wt:<slug>, else owner, else area) after the id.
-    description: [t.id, t.status !== 'open' && t.status, t.slug ? `wt:${t.slug}` : t.owner ?? t.area].filter(Boolean).join(' · '),
-  }));
-  const orEmpty = (rows, label) => (rows.length ? rows : [{ id: 'empty', label, icon: icon('check', 'charts.green') }]);
-  return { decisions: orEmpty(decisions, 'No decisions waiting'), work: orEmpty(work, 'Nothing in progress'), todos: orEmpty(todos, 'No open todos') };
-}
-
-// The first waiting decision, or null: the same `desk decide --json` hooks/pane.tsx reads.
-const nextDecision = async (desk) => JSON.parse(await run(desk, ['decide', '--json']));
-
-// A row's label is what a choice records, so the marker sits in its description. `other` opens the input box for a free-text ruling.
-const decisionPicks = (d) => [
-  ...d.options.map((o, i) => ({ label: o.label, description: i ? undefined : 'Recommended', detail: o.why })),
-  { label: 'Other…', other: true },
-];
 
 // decisions.jsonl is committed. The check comes from the desk's kit; if it cannot load, the import throws and nothing is recorded.
-async function record(desk, id, ruling) {
-  const { hasSecret } = await import(pathToFileURL(join(kit(desk), 'hooks', 'secretpatterns.mjs')).href);
+async function record(desk, id, ruling, bundled) {
+  const { hasSecret } = await import(pathToFileURL(join(kitDir(desk, bundled), 'hooks', 'secretpatterns.mjs')).href);
   if (hasSecret(ruling)) throw new Error('That ruling looks like it holds a secret, and decisions.jsonl is committed: nothing recorded.');
-  return run(desk, ['decide', id, ruling]);
+  return run(desk, ['decide', id, ruling], bundled);
 }
 
-module.exports = { findDesk, run, parseStatus, statusTree, nextDecision, decisionPicks, record };
+// One run of fn at a time; a call during a run queues one more, its argument merge(queued, arg).
+function singleFlight(fn, merge = (_, arg) => arg) {
+  let busy = false, queued = null; // null: nothing queued
+  const go = async (arg) => {
+    if (busy) { queued = { arg: queued ? merge(queued.arg, arg) : arg }; return; }
+    busy = true;
+    try { await fn(arg); } finally { busy = false; if (queued) { const next = queued.arg; queued = null; void go(next); } }
+  };
+  return go;
+}
+
+module.exports = { singleFlight, BUNDLED, findDesk, kitDir, run, parseStatus, githubUrl, page, nonce, onMessage, record };

@@ -15,6 +15,9 @@ the end only. This is not a full review: don't re-judge the whole branch.
    test where the finding was a behaviour bug? Answer FIXED, PARTLY (what is missing) or NOT FIXED.
    A claim the list carries is FIXED only if the validator blocks you were given show it VERIFIED on
    your HEAD; NOT VERIFIED or INCONCLUSIVE there is NOT FIXED.
+   An item marked DISPUTED is judged from its evidence and the cited code: UPHELD (the finding was
+   wrong) counts as FIXED, REJECTED counts as NOT FIXED. DISPUTED applies to reviewer, lens and
+   structure findings only, never to a validator claim.
 3. Read the fix diff for new defects it introduces (logic, safety, a doc that no longer matches).
    Only defects in or caused by the fix diff count.
 4. Run the repo's check command only if CI for HEAD is not green: `gh run list -R <owner/name> --commit <HEAD sha> --json status,conclusion` must show
@@ -27,7 +30,13 @@ Report one line per finding, then any new defects (file:line, failure, fix), the
 MERGE (every finding FIXED, no new defect), or FIXES NEEDED (list them). If the fix diff is large
 (new files or >~150 changed lines), say so and recommend a full `reviewer` pass instead.
 Then post it, the one write you make:
-`desk board post verdict <slug> "<MERGE|FIXES NEEDED> @<sha> by <model>/<effort>"` with the SHA from
-step 5 and the model and effort your brief states; `by <model>` alone if it gives no effort.
+`desk board post verdict <slug> "MERGE @<sha> by <model>/<effort>"`, or
+`desk board post verdict <slug> "FIXES NEEDED @<sha> by <model>/<effort> <category>: <first remaining finding>"`,
+with the SHA from step 5 and the model and effort your brief states; `by <model>` alone if it gives no effort
+(`<category>` is a lowercase category tag such as `bug`, `spec-drift`, `test-gap`, `docs`, `security`; one short line); the board refuses it without.
+When no fix commit landed (HEAD equals the reviewed SHA) and every item is UPHELD, the reviewer's verdict
+still names the head: post `MERGE @<sha> by <model>/<effort> overrides: disputed findings upheld` instead of
+plain MERGE. With a `DO NOT MERGE` on the head, post
+`FIXES NEEDED @<sha> by <model>/<effort> gate: DO NOT MERGE on the head needs a new commit` instead of an override.
 On a repo with `merge: "review"`, end with a `PR findings:` block: one plain-text line per finding with its
-status, worktree-relative paths, no model or effort. The orchestrator writes it to the PR.
+status, worktree-relative paths, no model or effort. Plain words: state the finding, no hedging, filler, buzzwords (robust, seamless, leverage) or em dashes. The orchestrator writes it to the PR.

@@ -3,6 +3,7 @@ import type { EngineInterface as Engine } from 'claude-code'
 import type { DeskMeters } from '../types'
 import { showMeters, warmOff } from './pane'
 import { addSample, quotaOf, samplesOf, windowMsOf, type Samples } from './quota'
+import { tok } from './statusrules.mjs'
 
 // The session's meters and the plugin's one status line (the engine keeps one per plugin): `ctx <bar> 42% ·
 // 5h <bar> 31% · warm auto · ⚑ 1`. The warm and ⚑ slots are a desk's. The numbers also go to the pane/band atom.
@@ -26,7 +27,6 @@ export const cachePct = (t = io): number | undefined => (t.all ? Math.round((t.r
 export const cacheLine = (pct: number) => `${pct}% hit`
 export const CTX_HINT = 80
 
-export const tok = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}k`)
 // After context-lens (MIT, THIRD-PARTY.md). Nothing before the first response.
 export function ctxOf(c: { tokens?: number; window: number; percent?: number }): DeskMeters['ctx'] {
   if (!c.tokens || !c.window) return undefined
@@ -37,6 +37,8 @@ export const ctxLine = (c: NonNullable<DeskMeters['ctx']>) => `${bar(c.pct, 10)}
 
 const QUOTA_KEY = 'quota-samples'
 let samples: Samples = {}
+let scratch: Promise<string> = Promise.resolve('') // the desk's scratch folder from `desk home --scratch`; empty outside a desk
+let written = '' // the rateLimits JSON this session last put in quota.json
 
 export function paint($: Engine) {
   const q = m.quota?.rows.find((r) => r.name === '5h') ?? m.quota?.rows[0]
@@ -51,6 +53,8 @@ export async function startMeters($: Engine, desk: boolean) {
   line.off = await warmOff($)
   line.flag = 0
   samples = samplesOf(await Promise.resolve().then(() => $.store.get(QUOTA_KEY)).catch(() => undefined))
+  written = ''
+  scratch = desk ? $.process.run(['node', `${$.plugin.root}/bin/desk.mjs`, 'home', '--scratch'], { timeoutMs: 15_000 }).then((p) => (p.exitCode === 0 ? p.stdout.trim() : ''), () => '') : Promise.resolve('')
 }
 
 // Read after every main turn and each minute (the tick also moves the reset countdown).
@@ -62,6 +66,11 @@ export async function meter($: Engine) {
     if (Number.isFinite(l.percentUsed)) samples[l.kind] = addSample(samples[l.kind] ?? [], { atMs: now, percentUsed: Math.round(l.percentUsed), resetsAt: l.resetsAt }, windowMsOf(l.kind))
   }
   if (u.rateLimits.length) void $.store.set(QUOTA_KEY, samples).catch(() => {})
+  // The CLI cannot read the store: `desk status` reads this file for its Quota section.
+  // Only a changed reading: an idle session must not refresh a stale one with a new atMs.
+  const rows = JSON.stringify(u.rateLimits)
+  const dir = u.rateLimits.length && rows !== written ? await scratch : ''
+  if (dir) { written = rows; void $.fs.write(`${dir}/quota.json`, JSON.stringify({ atMs: now, rateLimits: u.rateLimits })).catch(() => {}) }
   m = { ctx: ctxOf(u.context), cache: cachePct(), quota: quotaOf(u.rateLimits, samples, now) }
   paint($)
 }

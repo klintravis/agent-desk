@@ -1,8 +1,9 @@
 import { expect, test, type TestBody } from 'claude-code/testing'
 
 import type { DeskStatus } from '../types'
-import { branchColor, branchNote, branchState, headline, LOOK_EVERY, overlapRows, prColor, quotaColor, worst } from './pane'
+import { LOOK_EVERY, quotaColor } from './pane'
 import { durationOf } from './quota'
+import { branchState, overlapRows } from './statusrules.mjs'
 
 const PANE = {
   plugin: 'agent-desk',
@@ -19,7 +20,7 @@ const wait = () => new Promise((r) => setTimeout(r, 10))
 
 // `desk status --json` as the CLI prints it: the data fields plus `text`.
 const json = (o: Partial<import('../types').DeskStatus> = {}) =>
-  JSON.stringify({ v: 2, at: '2026-11-01T00:00:00Z', decisions: [], active: [], todos: [], claims: [], sessions: null, roots: [], branches: [], prs: null, overlaps: null, tokens: null, text: '# Desk status', ...o })
+  JSON.stringify({ v: 2, at: '2026-11-01T00:00:00Z', decisions: [], active: [], todos: [], claims: [], sessions: null, roots: [], branches: [], prs: null, overlaps: null, tokens: null, user: null, version: { kit: '0.9.1', latest: null }, text: '# Desk status', ...o })
 
 function engine(on: On, seen: { argv: string[][]; opened: number; names?: string[] }) {
   on('command.register', (_$, e) => { seen.names?.push(e.name); return { value: { command: e.name } } })
@@ -40,12 +41,10 @@ test('an interactive session opens the pane and shows desk status', async ($, on
   engine(on, seen)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
-  expect(seen.argv.map((a) => a.slice(2))).toEqual([['home'], ['status', '--json']])
+  expect(seen.argv.map((a) => a.slice(2))).toEqual([['home'], ['home', '--scratch'], ['status', '--json']])
   expect(seen.opened).toBe(1)
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    await ui.press({ key: 'tab-decisions' })
-    await wait()
     expect((await ui.find({ type: 'Text', text: /cb-skill/ }))?.text).toBe('T-1 cb-skill')
     await ui.unmount()
   }
@@ -68,12 +67,37 @@ test('each status warning shows as an orange Warning line', async ($, on) => {
   expect(line?.props?.color).toBe('orange')
 })
 
-test('a status from an older CLI with no todos renders the Todos tab as unavailable', async ($, on) => {
+async function versionText($: any, on: any, version: import('../types').DeskStatus['version'], text: string) {
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.every', () => new Promise(() => {}))
+  on('clock.now', () => ({ value: 0 }))
+  on('process.run', (_$: unknown, e: { argv: string[] }) => {
+    const stdout = e.argv.at(-1) === '--json' ? json({ version, roots: [{ id: 'kit', kind: 'git', path: '/k', defaultBranch: 'develop', sha: 'a'.repeat(40) }] }) : ''
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  return ui.find({ type: 'Text', text })
+}
+
+test('the Version row is orange when a newer release is out', async ($, on) => {
+  const row = await versionText($, on, { kit: '0.9.1', latest: '0.9.2', outdated: true }, 'v0.9.1 · v0.9.2 out')
+  expect(row?.props?.color).toBe('orange')
+})
+
+test('the Version row is dim when the kit is current', async ($, on) => {
+  const row = await versionText($, on, { kit: '0.9.1', latest: '0.9.1' }, 'v0.9.1')
+  expect(row?.props?.dimColor).toBe(true)
+})
+
+test('a status from an older CLI with no todos renders Todos as unavailable', async ($, on) => {
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('clock.every', () => new Promise(() => {}))
   on('clock.now', () => ({ value: 0 }))
   on('process.run', (_$, e) => {
-    const { todos: _t, ...old } = JSON.parse(json())
+    const { todos: _t, ...old } = JSON.parse(json({ sessions: [] }))
     const stdout = e.argv.at(-1) === '--json' ? JSON.stringify(old) : ''
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -81,10 +105,54 @@ test('a status from an older CLI with no todos renders the Todos tab as unavaila
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ key: 'tab-todos' }))?.text).toBe('Todos ?')
-  await ui.press({ key: 'tab-todos' })
+  expect((await ui.find({ key: 'todos' }))?.text).toBe('▸ Todos ?')
+  await ui.press({ key: 'todos' })
   await wait()
+  expect((await ui.findAll({ type: 'Text', text: /^unavailable$/ })).length).toBe(2) // the tokens line, and Todos
   expect(await ui.find({ type: 'Text', text: /^No open todos$/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a failed refresh after a good one keeps the status with a stale marker; a good run clears it; a failed first run shows the error', async ($, on) => {
+  let fail = false
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.every', () => new Promise(() => {}))
+  on('clock.now', () => ({ value: 0 }))
+  on('process.run', (_$, e) => {
+    if (fail) throw new Error('boom: timed out') // a real timeout rejects
+    const stdout = e.argv.at(-1) === '--json' ? json({ decisions: [{ id: 'T-1', title: 'cb-skill' }] }) : ''
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /cb-skill/ })).toBeTruthy()
+  fail = true
+  await ui.press({ key: 'refresh' })
+  await wait()
+  expect(await ui.find({ type: 'Text', text: /^stale/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /cb-skill/ })).toBeTruthy()
+  fail = false
+  await ui.press({ key: 'refresh' })
+  await wait()
+  expect(await ui.find({ type: 'Text', text: /^stale/ })).toBeFalsy()
+  await ui.unmount()
+})
+
+test('a failed first run shows the error and no stale marker', async ($, on) => {
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.every', () => new Promise(() => {}))
+  on('clock.now', () => ({ value: 0 }))
+  on('process.run', async () => { throw new Error('boom: timed out') })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'refresh' })
+  await wait()
+  expect(await ui.find({ type: 'Text', text: /^desk status failed/ })).toBeTruthy() // the engine turns a throwing hook into "no implementation"; the text is the pane's own
+  expect(await ui.find({ type: 'Text', text: /^stale/ })).toBeFalsy()
   await ui.unmount()
 })
 
@@ -96,6 +164,16 @@ test('an SDK session starts the pane when a surface attaches', async ($, on) => 
   await wait()
   expect([seen.names, seen.opened]).toEqual([[], 0])
   await $.session.attach({ surface: 'vscode', clientId: 'vscode:default' })
+  await wait()
+  expect([seen.names, seen.opened]).toEqual([['desk', 'decide'], 1])
+})
+
+// /reload-plugins re-runs the modules: `attached` resets and the editor need not attach again.
+test('an SDK session start with a surface already attached starts the pane', async ($, on) => {
+  const seen = { argv: [] as string[][], opened: 0, names: [] as string[] }
+  engine(on, seen)
+  on('session.surfaces', () => ({ value: ['vscode'] }))
+  await $.session.start({ cwd: '/', isInteractive: false } as never)
   await wait()
   expect([seen.names, seen.opened]).toEqual([['desk', 'decide'], 1])
 })
@@ -113,7 +191,7 @@ test('a headless session runs only the desk probe and opens nothing', async ($, 
   const seen = { argv: [] as string[][], opened: 0, names: [] as string[] }
   engine(on, seen)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
-  expect([seen.argv.map((a) => a.at(-1)), seen.opened]).toEqual([['home'], 0]) // only the desk probe
+  expect([seen.argv.map((a) => a.at(-1)), seen.opened]).toEqual([['home', '--scratch'], 0]) // only the desk probes, no status
   expect(seen.names).toEqual([])
 })
 
@@ -181,37 +259,80 @@ test('pane: rows read the status JSON', async ($, on) => {
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ type: 'Text', text: /^#/ })).toBeFalsy() // no raw status text
-  expect((await pane.find({ type: 'Text', text: /cb-skill · main/ }))?.text).toBe('cb-skill · main · claimed 0m00s'.replace('0m00s', durationOf(0)))
-  expect((await pane.find({ key: 'tab-decisions' }))?.text).toBe(`Decisions ${TWO.length}`)
-  expect((await pane.findAll({ type: 'Button' })).map((b) => b.key).filter((k) => /^tab-/.test(k ?? ''))).toEqual(['tab-decisions', 'tab-work', 'tab-todos'])
-  expect((await pane.findAll({ type: 'Text', text: '●' })).map((d) => d.props?.color)).toEqual(['yellow']) // find by key does not reach a Text; the decisions mark is the only dot; the closed tab says decisions wait
-  expect(await pane.find({ type: 'Text', text: /^T-5 pick A$/ })).toBeFalsy()
-  await pane.press({ key: 'tab-decisions' })
-  await wait()
-  expect((await pane.find({ type: 'Text', text: /^T-5 pick A$/ }))?.text).toBe('T-5 pick A')
-  expect(await pane.find({ type: 'Button', key: 'decide' })).toBeTruthy()
+  expect((await pane.find({ type: 'Text', text: /^cb-skill$/ }))?.text).toBe('cb-skill') // a claim with no branch is in progress
+  expect((await pane.find({ type: 'Text', text: /^claimed$/ }))?.text).toBe('claimed')
+  expect((await pane.find({ type: 'Text', text: /^main$/ }))?.text).toBe('main')
+  expect((await pane.findAll({ type: 'Button' })).map((b) => b.key).filter((k) => /^tab/.test(k ?? ''))).toEqual([]) // no tabs
+  expect((await pane.find({ type: 'Text', text: /^T-5 pick A$/ }))?.text).toBe('T-5 pick A') // drawn without a press
+  expect(await pane.find({ type: 'Button', key: 'other-T-5' })).toBeTruthy()
   await pane.unmount()
 })
 
-test('pane: empty sections say so, and no decide Button without a decision', async ($, on) => {
+test('pane: sections come in one order: trunk, attention, Decisions, Branches, Sessions, Todos, meters', async ($, on) => {
+  deskStub(on, { s: json({
+    decisions: [{ id: 'T-5', title: 'pick A', options: [{ label: 'keep' }, { label: 'drop' }] }],
+    branches: [br({ slug: 'a', state: 'fixes needed' })], sessions: [{ session: 'abc', agents: [] }],
+    roots: [{ id: 'kit', kind: 'git', path: '/k', defaultBranch: 'develop', sha: H, ci: 'failure' }],
+  }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const seen = (await pane.findAll({ text: /^(kit develop @aaaaaaa|▲ Needs you:|Decisions|Branches|Sessions|▸ Todos .+|▸ Meters)$/ })).filter((t) => t.type === 'Text' || t.type === 'Button').map((t) => t.text?.split(':')[0]?.replace(/^(▸ Todos) .+$/, '$1'))
+  expect(seen).toEqual(['kit develop @aaaaaaa', '▲ Needs you', 'Decisions', 'Branches', 'Sessions', '▸ Todos', '▸ Meters'])
+  expect(await needs(pane)).toEqual(['1 decision waiting', '1 trunk CI red', '1 fixes needed'])
+  expect((await pane.find({ type: 'Button', key: 'refresh' }))).toBeTruthy()
+  await pane.unmount()
+})
+
+test('pane: Decisions draw each option as a Button, the recommended one primary with a star; a press records the chosen label', async ($, on) => {
+  const argv: string[][] = []
+  deskStub(on, { s: json({ decisions: [{ id: 'T-5', title: 'pick A', options: [{ label: 'keep', why: 'it works' }, { label: 'drop' }] }, { id: 'T-6', title: 'pick B' }] }) }, argv)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const keep = await pane.find({ type: 'Button', key: 'pick-T-5-1' })
+  expect([keep?.text, keep?.props?.variant]).toEqual(['keep ★', 'primary'])
+  const drop = await pane.find({ type: 'Button', key: 'pick-T-5-2' })
+  expect([drop?.text, drop?.props?.variant]).toEqual(['drop', undefined])
+  expect((await pane.find({ type: 'Button', key: 'other-T-5' }))?.text).toBe('Other…')
+  expect(await pane.find({ type: 'Text', text: /^it works$/ })).toBeTruthy()
+  expect(await pane.find({ type: 'Text', text: /^T-6 pick B$/ })).toBeTruthy() // no options: the title and Other…
+  expect(await pane.find({ type: 'Button', key: 'pick-T-6-1' })).toBeFalsy()
+  await pane.press({ key: 'pick-T-5-2' })
+  await wait()
+  expect(argv.filter((a) => a[2] === 'decide').map((a) => a.slice(3))).toEqual([['T-5', 'drop']]) // the label as drawn, not its number
+  await pane.unmount()
+})
+
+test('pane: a tab value an older version stored is ignored', async ($, on) => {
+  deskStub(on, { s: json({ todos: [{ id: 'T-1', title: 'held', status: 'open' }] }) }, [])
+  on('state.get', (_$, e, next) => ((e.key as string) === 'tab' ? { value: { value: 'todos', version: 2 } } : next(e)) as never)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /^T-1 held$/ })).toBeFalsy() // Todos stays folded
+  expect(await pane.find({ type: 'Button', key: 'todos' })).toBeTruthy()
+  await pane.unmount()
+})
+
+test('pane: empty sections say so, and no option Button without a decision', async ($, on) => {
   deskStub(on, { s: json() }, [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await pane.find({ type: 'Text', text: /^none$/ }))?.text).toBe('none')
-  expect(await pane.find({ type: 'Text', text: 'Pull requests' })).toBeFalsy() // prs null: unknown, not empty
-  expect((await pane.find({ type: 'Text', text: /^unavailable$/ }))?.text).toBe('unavailable')
-  await pane.press({ key: 'tab-decisions' })
-  await wait()
-  expect(await pane.find({ type: 'Button', key: 'decide' })).toBeFalsy()
+  expect(await pane.find({ type: 'Text', text: 'Pull requests' })).toBeFalsy()
+  expect((await pane.find({ type: 'Text', text: /^unavailable$/ }))?.text).toBe('unavailable') // sessions null
+  expect((await pane.find({ type: 'Text', text: /^✓ All clear$/ }))?.props?.color).toBe('green')
+  expect((await pane.findAll({ type: 'Button' })).filter((b) => /^(pick|other)-/.test(b.key ?? ''))).toEqual([])
   expect((await pane.find({ type: 'Text', text: /^No decisions waiting$/ }))?.text).toBeTruthy()
-  await pane.press({ key: 'tab-todos' })
+  await pane.press({ key: 'todos' })
   await wait()
   expect((await pane.find({ type: 'Text', text: /^No open todos$/ }))?.text).toBeTruthy()
   await pane.unmount()
 })
 
-test('pane: every status field is on a tab', async ($, on) => {
+test('pane: every status field is drawn, the meters once unfolded', async ($, on) => {
   const head = 'a'.repeat(40)
   deskStub(on, { s: json({
     active: [{ id: 'T-9', title: 'do it', status: 'active', owner: 'abc', area: 'adesk', slug: 'x', state: 'built', next: 'review' }],
@@ -219,7 +340,7 @@ test('pane: every status field is on a tab', async ($, on) => {
     branches: [{ slug: 'x', head, ci: 'CI aaaaaaa success', state: 'rebase', verdict: `MERGE @${head}`, behind: { base: 'develop', n: 2 } }],
     prs: [{ slug: 'x', number: 7, decision: 'CHANGES_REQUESTED', comments: 1, unresolved: 1, sinceHead: 0 }],
     overlaps: ['x + y: a.ts'], sessions: [{ session: 'abc', agents: [{ type: 'implementer/medium', about: 'Fix findings' }] }],
-    roots: [{ id: 'kit', kind: 'git', path: '/k', gh: 'o/r', defaultBranch: 'develop', sha: head }, { id: 'notes', kind: 'folder', path: '/n' }],
+    roots: [{ id: 'kit', kind: 'git', path: '/k', gh: 'o/r', defaultBranch: 'develop', sha: head, ci: 'failure' }, { id: 'notes', kind: 'folder', path: '/n' }],
     tokens: { calls: 3, fresh: 2000, cached: 1_500_000, out: 350 },
   }) }, [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -230,59 +351,92 @@ test('pane: every status field is on a tab', async ($, on) => {
   expect(await pane.find({ type: 'Text', text: /^wt:x$/ })).toBeFalsy() // under its branch's row: the slug once
   await shown(/^state: built$/)
   await shown(/^next: review$/)
-  await shown(/^x ● rebase · main$/) // the claim's holder on the branch row
-  await shown(/^behind develop by 2 · verdict MERGE @a{7}$/)
-  expect(await pane.find({ type: 'Text', text: /· claimed / })).toBeFalsy() // that claim has a branch: no Trees row
-  await shown(/#7 · review changes requested · 1 comment/)
-  await shown(/^a\.ts · 2 branches$/)
-  await shown(/^● abc$/)
-  await shown(/^1 agent$/) // the id already names the row
-  await shown(/^implementer\/medium · Fix findings$/)
-  await shown(/^kit · develop @aaaaaaa · CI o\/r · \/k$/)
-  await shown(/^notes · folder · \/n$/)
-  await shown(/^3 calls · fresh 2k · cached 1\.5M · out 350$/)
+  expect((await pane.find({ type: 'Box', text: /^rebase$/ }))?.props?.backgroundColor).toBe('orange') // the state word is a pill in its tone
+  await shown(/^behind 2$/)
+  await shown(/^main$/) // the claim's holder on the branch row
+  expect(await pane.find({ type: 'Text', text: /· claimed / })).toBeFalsy() // that claim has a branch: no row of its own
+  await shown(/^● abc · 1 agent$/)
+  await shown(/^kit develop @aaaaaaa$/)
+  expect((await pane.find({ type: 'Box', text: /^CI failure$/ }))?.props?.backgroundColor).toBe('red')
   await shown(/^As of \d{4}-\d\d-\d\d \d\d:\d\dZ$/)
+  await shown(/^fresh 2k · cached 1\.5M · out 350 · 3 calls$/) // the folded row's tokens line
+  expect(await pane.find({ type: 'Text', text: /^a\.ts · 2 branches$/ })).toBeFalsy()
+  await pane.press({ key: 'meters' })
+  await wait()
+  await shown(/^a\.ts · 2 branches$/)
   await pane.unmount()
 })
+
+test('pane: a folded Teammate PRs line unfolds to one tinted line per PR; none says so; a null list draws nothing', async ($, on) => {
+  const t = (n: number, ci: 'failure' | 'success' | 'pending', extra = {}) => ({ repo: 'o/r', number: n, author: 'sam', title: 'Tidy', ci, draft: false, ...extra })
+  const status = { s: json({ teammatePrs: [t(1, 'failure'), t(2, 'success', { draft: true }), t(3, 'pending')] }) }
+  deskStub(on, status, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ type: 'Button', key: 'teammates' }))?.text).toBe('▸ Teammate PRs 3')
+  expect(await pane.find({ type: 'Text', text: /^o\/r#1/ })).toBeFalsy()
+  await pane.press({ key: 'teammates' })
+  await wait()
+  const line = async (re: RegExp) => (await pane.find({ type: 'Text', text: re }))?.props?.color
+  expect([await line(/^o\/r#1 · sam · Tidy · CI failure$/), await line(/^o\/r#2 · sam · Tidy · CI success · draft$/), await line(/^o\/r#3 · sam · Tidy · CI pending$/)]).toEqual(['red', 'green', 'orange'])
+  expect((await pane.find({ type: 'Text', text: /^▲ Needs you/ }))).toBeFalsy() // a teammate's red CI is not the desk's work
+  await pane.press({ key: 'teammates' })
+  await pane.unmount()
+})
+
+for (const [what, teammatePrs, text] of [['an empty list says none', [], /^Teammate PRs: none$/], ['a null list draws nothing', null, undefined]] as [string, [] | null, RegExp | undefined][]) {
+  test(`pane: teammate PRs, ${what}`, async ($, on) => {
+    deskStub(on, { s: json({ teammatePrs }) }, [])
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await wait()
+    const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(!!(await pane.find({ type: 'Text', text: /Teammate PRs/ }))).toBe(!!text)
+    expect(await pane.find({ type: 'Button', key: 'teammates' })).toBeFalsy()
+    await pane.unmount()
+  })
+}
+
+test('pane: the meters row lists one Roots line per root with its path, once unfolded', async ($, on) => {
+  deskStub(on, { s: json({ roots: [{ id: 'kit', kind: 'git', path: '/k', gh: 'o/r', defaultBranch: 'develop', merge: 'direct', sha: 'a'.repeat(40), ci: 'success' }, { id: 'notes', kind: 'folder', path: '/n' }] }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /\/k$/ })).toBeFalsy()
+  await pane.press({ key: 'meters' })
+  await wait()
+  expect((await pane.find({ type: 'Text', text: /\/k$/ }))?.text).toBe('kit · direct · develop @aaaaaaa · CI success · /k')
+  expect((await pane.find({ type: 'Text', text: /\/n$/ }))?.text).toBe('notes · folder · /n')
+  await pane.press({ key: 'meters' })
+  await pane.unmount()
+})
+
+// The Needs-you strip: a wrapping Box of one Text per item after its heading.
+const needs = async (pane: { find: (q: object) => Promise<{ props?: Record<string, unknown> } | undefined>; findAll: (q: object) => Promise<{ text?: string }[]> }) => {
+  const strip = await pane.find({ type: 'Box', text: /^▲ Needs you:/ })
+  expect(strip?.props?.flexWrap).toBe('wrap')
+  const all = (await pane.findAll({ type: 'Text' })).map((t) => t.text ?? '')
+  return all.slice(all.indexOf('▲ Needs you:') + 1, all.indexOf('Decisions')).filter((t) => t !== '·')
+}
 
 const H = 'a'.repeat(40), OK = 'CI aaaaaaa success'
 const br = (b: Partial<DeskStatus['branches'][number]> = {}) => ({ slug: 'x', head: H, ci: OK, state: 'ready', verdict: `MERGE @${H}`, behind: null, ...b })
 
 test('branchState: one word for each state, needing action before ready before in progress', () => {
-  // The word is computed by the CLI (test/desk.test.mjs); the pane only colours and ranks it.
+  // The word is computed by the CLI (test/desk.test.mjs); the pane only gives it a tone, a group and an order.
   const look = (state: string) => branchState(br({ state }))
-  expect(look('ready')).toEqual({ word: 'ready', color: 'green', rank: 2 })
-  expect(look('needs review')).toEqual({ word: 'needs review', color: 'orange', rank: 1 })
-  expect(look('rebase')).toEqual({ word: 'rebase', color: 'orange', rank: 1 })
-  expect(look('fixes needed')).toEqual({ word: 'fixes needed', color: 'red', rank: 0 })
-  expect(look('CI failed')).toEqual({ word: 'CI failed', color: 'red', rank: 0 })
-  for (const s of ['CI running', 'CI stale', 'no CI yet', 'CI unknown']) expect(look(s)).toEqual({ word: s, color: 'orange', rank: 3 })
+  expect(look('ready')).toMatchObject({ word: 'ready', tone: 'ok', group: 'ready' })
+  expect(look('needs review')).toMatchObject({ word: 'needs review', tone: 'warn', group: 'action' })
+  expect(look('fixes needed')).toMatchObject({ word: 'fixes needed', tone: 'err', group: 'action' })
+  expect(look('CI failed')).toMatchObject({ word: 'CI failed', tone: 'err' })
+  for (const s of ['CI stale', 'no CI yet', 'CI unknown', 'rebase']) expect(look(s)).toMatchObject({ word: s, tone: 'warn', group: 'action' }) // an unknown CI needs action
+  for (const s of ['CI running', 'review o/r#3']) expect(look(s)).toMatchObject({ word: s, tone: 'info', group: 'progress' })
+  const order = ['CI failed', 'fixes needed', 'CI unknown', 'rebase', 'needs review', 'ready', 'CI running', 'review o/r#3'].map((s) => look(s).order)
+  expect(order).toEqual([...order].sort((a, b) => a - b)) // the LOOK order, a word outside it last
   expect(look(undefined as unknown as string).word).toBe('CI unknown') // an older desk CLI sends no state
 })
 
-test('branchNote: a second line only when it adds something', () => {
-  expect(branchNote(br())).toBe('')
-  expect(branchNote(br({ verdict: null }))).toBe('')
-  expect(branchNote(br({ state: 'fixes needed', verdict: `FIXES NEEDED @${H}` }))).toBe('')
-  expect(branchNote(br({ state: 'needs review', verdictOld: true, verdict: `FIXES NEEDED @${'b'.repeat(40)}` }))).toBe('verdict FIXES NEEDED @bbbbbbb, older commit')
-  expect(branchNote(br({ state: 'rebase', behind: { base: 'develop', n: 2 } }))).toBe(`behind develop by 2 · verdict MERGE @aaaaaaa`)
-  expect(branchNote(br({ state: 'CI unknown', ci: 'CI unavailable', verdict: null }))).toBe('CI unavailable')
-})
-
-test('branchNote: the PR comes first, since a narrow pane cuts the end of the row', () => {
-  const pr = (state: string) => ({ number: 7, state, url: 'https://github.example/o/r/pull/7' })
-  expect(branchNote(br({ pr: pr('OPEN') }))).toBe('PR #7 open, a person merges')
-  expect(branchNote(br({ pr: pr('OPEN') }), true)).toBe('') // the Pull requests card says it
-  expect(branchNote(br({ pr: pr('MERGED') }), true)).toBe('PR #7 merged: desk wt merge x to close')
-  expect(branchNote(br({ pr: pr('MERGED') }))).toBe('PR #7 merged: desk wt merge x to close')
-  expect(branchNote(br({ pr: { ...pr('MERGED'), stale: true } }))).toBe('PR #7 merged')
-  expect(branchNote(br({ pr: pr('CLOSED') }))).toBe('PR #7 closed unmerged')
-  expect(branchNote(br({ state: 'rebase', pr: pr('OPEN'), behind: { base: 'develop', n: 2 } }))).toBe('PR #7 open, a person merges · behind develop by 2 · verdict MERGE @aaaaaaa')
-  // A waiting PR is no failure: MERGE on the head stays green, whatever the PR says.
-  expect(branchState(br({ pr: pr('OPEN') })).color).toBe('green')
-})
-
-test('pane: a review branch shows its PR and a review repo says so on Roots, both cut at the end', async ($, on) => {
+test('pane: a review branch shows its PR as a pill and a review repo says so on Roots, cut at the end', async ($, on) => {
   deskStub(on, { s: json({
     branches: [br({ slug: 'waits', pr: { number: 7, state: 'OPEN', url: 'https://github.example/o/r/pull/7' } })],
     roots: [{ id: 'kit', kind: 'git', path: '/k', gh: 'o/r', defaultBranch: 'develop', merge: 'review', sha: H }, { id: 'other', kind: 'git', path: '/o', defaultBranch: 'main', sha: H }],
@@ -290,20 +444,11 @@ test('pane: a review branch shows its PR and a review repo says so on Roots, bot
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await pane.find({ type: 'Text', text: /^PR #7 open, a person merges$/ }))?.props?.wrap).toBe('truncate-end')
-  expect((await pane.find({ type: 'Text', text: /^kit · review · develop @aaaaaaa · CI o\/r · \/k$/ }))?.props?.wrap).toBe('truncate-end')
-  expect(await pane.find({ type: 'Text', text: /^other · main @aaaaaaa · no CI · \/o$/ })).toBeTruthy() // a direct repo reads as before
+  expect(await pane.find({ type: 'Text', text: /^PR #7 open$/ })).toBeTruthy()
+  await pane.press({ key: 'meters' })
+  await wait()
+  expect(await pane.find({ type: 'Text', text: /^kit develop @aaaaaaa$/ })).toBeTruthy() // the trunk line, from the model
   await pane.unmount()
-})
-
-test('headline: only the non-zero counts, coloured by the worst; nothing when all zero', () => {
-  expect(headline([])).toBeNull()
-  expect(headline([br({ state: 'no CI yet' })])).toBeNull() // in progress is not counted
-  expect(headline([br(), br()])).toEqual({ text: '2 ready to merge', color: 'green' })
-  expect(headline([br(), br({ state: 'needs review' }), br({ state: 'needs review' })])).toEqual({ text: '1 ready to merge · 2 need review', color: 'orange' })
-  expect(headline([br({ state: 'needs review' })])?.text).toBe('1 needs review')
-  expect(headline([br({ state: 'not pushed' })])).toEqual({ text: '1 not pushed', color: 'orange' })
-  expect(headline([br(), br({ state: 'fixes needed' }), br({ state: 'CI failed' })])).toEqual({ text: '1 ready to merge · 1 fixes needed · 1 CI failed', color: 'red' })
 })
 
 test('overlapRows: grouped by file, most-contended first, tolerating the (+n) suffix', () => {
@@ -313,7 +458,7 @@ test('overlapRows: grouped by file, most-contended first, tolerating the (+n) su
     { file: 'README.md', n: 3 }, { file: 'y.ts', n: 2 }, { file: 'z.ts', n: 2 }])
 })
 
-test('pane: the Work tab at a glance', async ($, on) => {
+test('pane: Branches at a glance', async ($, on) => {
   const b = 'b'.repeat(40)
   // The board and status name a session by the first 8 characters of its id; the engine answers the whole id.
   const me = '41499097'
@@ -333,35 +478,41 @@ test('pane: the Work tab at a glance', async ($, on) => {
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'vscode' })
   const texts = async () => (await pane.findAll({ type: 'Text' })).map((t) => t.text)
-  const top = await pane.find({ type: 'Text', text: /^1 ready to merge · 1 needs review · 1 fixes needed$/ })
-  expect(top?.props?.color).toBe('red')
+  expect(await needs(pane)).toEqual(['1 fixes needed', '1 needs review', '5 overlapping files'])
+  expect((await pane.find({ type: 'Text', text: /^1 fixes needed$/ }))?.props?.color).toBe('red')
+  expect((await pane.find({ type: 'Text', text: /^1 needs review$/ }))?.props?.color).toBe('orange')
 
   const branches = await texts()
   const at = (re: RegExp) => branches.findIndex((t) => re.test(t))
-  expect(at(/^fix ● fixes needed · Agent-desk kickoff$/)).toBeGreaterThan(-1)
-  expect(at(/^old ● needs review$/)).toBeGreaterThan(at(/^fix ●/)) // action first
-  expect(at(/^ok ● ready · 1abf4323$/)).toBeGreaterThan(at(/^old ●/)) // then ready; no title: the holder's id
-  expect(at(/^run ● CI running$/)).toBeGreaterThan(at(/^ok ●/)) // in progress last
-  expect(at(/^verdict MERGE @bbbbbbb, older commit$/)).toBeGreaterThan(-1)
-  expect(at(/^loose · 6d9ac122 · claimed /)).toBeGreaterThan(-1) // only the claim with no branch keeps a row
-  expect(at(/^ok · 1abf4323 · claimed /)).toBe(-1)
-  expect(at(/^README\.md · 3 branches$/)).toBeGreaterThan(-1)
-  expect(at(/^\+2 more$/)).toBeGreaterThan(-1)
-  expect(branches.filter((t) => /· 2 branches$/.test(t)).length).toBe(2) // top three rows only
+  expect(at(/^Branches$/)).toBeGreaterThan(-1)
+  expect([at(/^Needs action$/), at(/^Ready to merge$/), at(/^In progress$/)].every((n, i, all) => n > (all[i - 1] ?? -1))).toBe(true)
+  expect(at(/^fixes needed$/)).toBeGreaterThan(at(/^fix$/))
+  expect(at(/^old$/)).toBeGreaterThan(at(/^fix$/)) // action first
+  expect(at(/^old head$/)).toBeGreaterThan(at(/^old$/)) // an old-head MERGE is not ready
+  expect(at(/^ok$/)).toBeGreaterThan(at(/^old head$/)) // then ready
+  expect(at(/^run$/)).toBeGreaterThan(at(/^ok$/)) // in progress last
+  expect(at(/^loose$/)).toBeGreaterThan(at(/^run$/)) // only the claim with no branch keeps a row of its own
+  expect(at(/^6d9ac122$/)).toBeGreaterThan(-1)
+  expect(at(/^Agent-desk kickoff$/)).toBeGreaterThan(-1) // the holder: title, else the id
+  expect(at(/^1abf4323$/)).toBeGreaterThan(-1)
+  expect(branches.filter((t) => t === 'ok').length).toBe(1)
+  expect(at(/^verdict /)).toBe(-1)
+  expect(at(/^README\.md/)).toBe(-1) // folded
 
-  const sessions = branches
-  const has = (re: RegExp) => expect(sessions.some((t) => re.test(t))).toBe(true)
-  has(/^● Agent-desk kickoff$/)
-  has(new RegExp(`^${me} · 2 agents$`)) // its branch's row already names the slug
-  has(/^implementer\/medium · Fix findings$/)
-  has(/^reviewer\/xhigh$/)
-  has(/^● 1abf4323$/) // no title: the id, though it has a slug (its branch row names that)
+  const has = (re: RegExp) => expect(branches.some((t) => re.test(t))).toBe(true)
+  has(/^● Agent-desk kickoff · 2 agents$/)
+  has(/^● 1abf4323$/) // no title: the id once
   has(/^● 6d9ac122$/)
-  for (const id of ['1abf4323', '6d9ac122']) expect(sessions).not.toContain(id) // and no footnote repeating it
-  expect(sessions.filter((t) => t === 'this session').length).toBe(1)
-  expect(sessions.some((t) => /agent-desk(:|$)/.test(t))).toBe(false)
-  const row = await pane.find({ type: 'Text', text: /^implementer\/medium/ })
-  expect(row?.props?.wrap).toBe('truncate-end')
+  has(/^this session$/)
+  expect(branches.filter((t) => t === 'this session').length).toBe(1)
+  expect(branches.some((t) => /implementer\/medium/.test(t))).toBe(false) // one line per session
+
+  await pane.press({ key: 'meters' })
+  await wait()
+  const after = await texts()
+  expect(after.some((t) => /^README\.md · 3 branches$/.test(t))).toBe(true)
+  expect(after.some((t) => /^\+2 more$/.test(t))).toBe(true)
+  expect(after.filter((t) => /· 2 branches$/.test(t ?? '')).length).toBe(2) // top three rows only
   await pane.unmount()
 })
 
@@ -377,7 +528,8 @@ test('pane: a todo is one row, id and summary; no summary falls back to a trunca
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'vscode' })
-  await pane.press({ key: 'tab-todos' })
+  expect(await pane.find({ type: 'Text', text: 'T-1 short glance' })).toBeFalsy() // folded
+  await pane.press({ key: 'todos' })
   await wait()
   expect((await pane.find({ type: 'Text', text: 'T-1 short glance' }))?.text).toBe('T-1 short glance')
   expect(await pane.find({ type: 'Text', text: /the full title/ })).toBeFalsy()
@@ -388,14 +540,15 @@ test('pane: a todo is one row, id and summary; no summary falls back to a trunca
   expect(boxes.find((b) => b.text === 'wt:x')?.props?.flexShrink).toBe(0) // the head is what gets cut, not the label
   expect(boxes.find((b) => b.text === `T-2 ${long}`)?.props?.flexShrink).toBe(1)
   expect((await pane.find({ type: 'Text', text: 'abc' }))?.text).toBe('abc') // no slug: the owner (T-1)
-  for (const gone of [/adesk/, /sonnet/, /^p3$/, /^M$/]) expect(await pane.find({ type: 'Text', text: gone })).toBeFalsy() // no model, area, size, prio
+  expect((await pane.find({ type: 'Text', text: /^adesk$/ }))?.text).toBe('adesk') // the area is the group's heading, not a row label
+  for (const gone of [/sonnet/, /^p3$/, /^M$/]) expect(await pane.find({ type: 'Text', text: gone })).toBeFalsy() // no model, size, prio
   expect(await pane.find({ type: 'Text', text: /^T-3 bare$/ })).toBeTruthy()
   expect((await pane.find({ type: 'Text', text: /^state: s/ }))?.props?.wrap).toBe('truncate-end')
   expect((await pane.find({ type: 'Text', text: /^next: n/ }))?.props?.wrap).toBe('truncate-end')
   await pane.unmount()
 })
 
-test('pane: a todo labels itself with its status and area, slug or owner', async ($, on) => {
+test('pane: a todo labels itself with its status unless open, then slug or owner; the area heads the group', async ($, on) => {
   deskStub(on, { s: json({ todos: [
     { id: 'T-3', title: 'bare', status: 'open', area: 'adesk', size: 'M' },
     { id: 'T-4', title: 'held', status: 'blocked', area: 'adesk', owner: 'abc' },
@@ -404,60 +557,59 @@ test('pane: a todo labels itself with its status and area, slug or owner', async
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'vscode' })
-  await pane.press({ key: 'tab-todos' })
+  await pane.press({ key: 'todos' })
   await wait()
   expect((await pane.find({ type: 'Text', text: /^T-3 bare$/ }))?.text).toBe('T-3 bare')
-  expect((await pane.find({ type: 'Text', text: /^adesk$/ }))?.text).toBe('adesk')
+  expect((await pane.findAll({ type: 'Text', text: /^adesk$/ })).length).toBe(1) // once, as the heading
   expect((await pane.find({ type: 'Text', text: /^blocked · abc$/ }))?.text).toBe('blocked · abc')
   expect((await pane.find({ type: 'Text', text: /^active$/ }))?.text).toBe('active')
   for (const gone of [/^wt:/, /^M$/]) expect(await pane.find({ type: 'Text', text: gone })).toBeFalsy()
   await pane.unmount()
 })
 
-test('pane: a todo on a branch shows under Work and not again under Todos', async ($, on) => {
+test('pane: a todo on a branch shows under its branch and not again under Todos', async ($, on) => {
   const onBranch = { id: 'T-9', title: 'on the branch', status: 'active', slug: 'x', area: 'adesk' }
-  deskStub(on, { s: json({ active: [onBranch], todos: [{ id: 'T-10', title: 'not started', status: 'open', area: 'adesk' }], branches: [cleanBranch] }) }, [])
+  deskStub(on, { s: json({ active: [onBranch], todos: [{ id: 'T-10', title: 'not started', status: 'open', area: 'adesk' }], counts: { work: 2, watch: 0, parked: 0 }, branches: [cleanBranch] }) }, [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await pane.find({ key: 'tab-work' }))?.text).toBe('Work 1')
-  expect((await pane.find({ key: 'tab-todos' }))?.text).toBe('Todos 1')
+  expect((await pane.find({ key: 'todos' }))?.text).toBe('▸ Todos work 2 · your checks 0 · parked 0')
   expect(await pane.find({ type: 'Text', text: /^T-9 on the branch$/ })).toBeTruthy()
   expect(await pane.find({ type: 'Text', text: /^T-10/ })).toBeFalsy()
-  await pane.press({ key: 'tab-todos' })
+  await pane.press({ key: 'todos' })
   await wait()
   expect(await pane.find({ type: 'Text', text: /^T-10 not started$/ })).toBeTruthy()
-  expect(await pane.find({ type: 'Text', text: /^T-9/ })).toBeFalsy()
+  expect((await pane.findAll({ type: 'Text', text: /^T-9 / })).length).toBe(1) // still only under its branch
   await pane.unmount()
 })
 
-test('pane: a blocked todo with a slug is under Todos, not Work: only an active todo sits on its branch', async ($, on) => {
+test('pane: a blocked todo with a slug is under Todos, not Branches: only an active todo sits on its branch', async ($, on) => {
   deskStub(on, { s: json({ todos: [{ id: 'T-7', title: 'held up', status: 'blocked', area: 'adesk', slug: 'x' }], branches: [cleanBranch] }) }, [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ type: 'Text', text: /^T-7/ })).toBeFalsy()
-  await pane.press({ key: 'tab-todos' })
+  await pane.press({ key: 'todos' })
   await wait()
   expect(await pane.find({ type: 'Text', text: /^T-7 held up$/ })).toBeTruthy()
   expect(await pane.find({ type: 'Text', text: /^blocked · wt:x$/ })).toBeTruthy()
   await pane.unmount()
 })
 
-test('pane: an active todo that status sorts first is within the ten, not behind +n more', async ($, on) => {
+test('pane: an active todo that status sorts first is within the eight, not behind +n more', async ($, on) => {
   const todos = [{ id: 'T-40', title: 'in hand', status: 'active' }, ...Array.from({ length: 12 }, (_, i) => ({ id: `T-${i + 1}`, title: `t${i + 1}`, status: 'open' }))]
   deskStub(on, { s: json({ todos }) }, [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await pane.press({ key: 'tab-todos' })
+  await pane.press({ key: 'todos' })
   await wait()
   expect(await pane.find({ type: 'Text', text: /^T-40 in hand$/ })).toBeTruthy()
-  expect(await pane.find({ type: 'Text', text: /^\+3 more$/ })).toBeTruthy()
+  expect(await pane.find({ type: 'Text', text: /^\+5 more$/ })).toBeTruthy()
   await pane.unmount()
 })
 
-test('pane: an open PR shows once, on the Pull requests card, which says a person merges', async ($, on) => {
+test('pane: an open PR shows once, as a pill on its branch', async ($, on) => {
   const pr = { number: 7, state: 'OPEN', url: 'https://github.example/o/r/pull/7' }
   deskStub(on, { s: json({
     branches: [cleanBranch, { ...cleanBranch, slug: 'y', pr: { ...pr, state: 'MERGED' } }].map((b, i) => (i ? b : { ...b, pr })),
@@ -467,43 +619,24 @@ test('pane: an open PR shows once, on the Pull requests card, which says a perso
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   const texts = (await pane.findAll({ type: 'Text' })).map((t) => t.text ?? '')
-  expect(texts.filter((t) => /#7/.test(t) && !/merged/.test(t))).toEqual(['x #7 · review approved · 0 comment(s) · 0 unresolved · 0 new since the head commit · a person merges'])
-  expect(texts.filter((t) => /a person merges/.test(t)).length).toBe(1)
-  expect(texts).toContain('PR #7 merged: desk wt merge y to close') // only the open note moves
+  expect(texts.filter((t) => /#7/.test(t))).toEqual(['PR #7 open', 'PR #7 merged: desk wt merge y to close'])
+  expect(texts.filter((t) => /a person merges|new since/.test(t))).toEqual([]) // the Pull requests card is gone
   await pane.unmount()
 })
 
-test('pane: the Decisions tab shows each option and its why; a decision without options still shows', async ($, on) => {
-  const decisions = [
-    { id: 'T-5', title: 'pick A', options: [{ label: 'keep', why: 'it works' }, { label: 'drop' }] },
-    { id: 'T-6', title: 'pick B' },
-  ]
-  deskStub(on, { s: json({ decisions }) }, [])
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await wait()
-  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  await pane.press({ key: 'tab-decisions' })
-  await wait()
-  expect(await pane.find({ type: 'Text', text: /^Recommended: keep · it works$/ })).toBeTruthy()
-  expect(await pane.find({ type: 'Text', text: /^Or: drop$/ })).toBeTruthy()
-  expect(await pane.find({ type: 'Text', text: /^T-6 pick B$/ })).toBeTruthy()
-  expect((await pane.find({ type: 'Button', key: 'decide' }))?.text).toBe('Decide (2)')
-  await pane.unmount()
-})
-
-test('pane: Todos keep the order given, past ten a count of the rest', async ($, on) => {
+test('pane: Todos keep the order given, past eight a count of the rest', async ($, on) => {
   // status --json puts an active todo first, so the cut never hides it: the pane keeps that order.
   const todos = Array.from({ length: 13 }, (_, i) => ({ id: `T-${i + 1}`, title: `t${i + 1}`, status: i ? 'open' : 'active' }))
-  deskStub(on, { s: json({ todos }) }, [])
+  deskStub(on, { s: json({ todos, counts: { work: 12, watch: 9, parked: 4 } }) }, [])
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await pane.find({ key: 'tab-todos' }))?.text).toBe('Todos 13')
-  await pane.press({ key: 'tab-todos' })
+  expect((await pane.find({ key: 'todos' }))?.text).toBe('▸ Todos work 12 · your checks 9 · parked 4')
+  await pane.press({ key: 'todos' })
   await wait()
   const rows = (await pane.findAll({ type: 'Text' })).map((t) => t.text).filter((t) => /^T-\d+ /.test(t ?? ''))
-  expect(rows).toEqual(todos.slice(0, 10).map((x) => `${x.id} ${x.title}`))
-  expect(await pane.find({ type: 'Text', text: /^\+3 more$/ })).toBeTruthy()
+  expect(rows).toEqual(todos.slice(0, 8).map((x) => `${x.id} ${x.title}`))
+  expect(await pane.find({ type: 'Text', text: /^\+5 more$/ })).toBeTruthy()
   await pane.unmount()
 })
 
@@ -513,67 +646,58 @@ test('pane: a label wider than the pane is cut too', async ($, on) => {
   await wait()
   const flexShrink = async (bodyColumns: number) => {
     const pane = await $.ui.mount({ ...PANE, surface: 'vscode', props: { ...PANE.props, bodyColumns } })
-    await pane.press({ key: 'tab-todos' })
-    await wait()
+    if ((await pane.find({ key: 'todos' }))?.text?.startsWith('▸')) { await pane.press({ key: 'todos' }); await wait() } // the fold outlives a mount
     const label = (await pane.findAll({ type: 'Box' })).find((b) => b.text === 'wt:row-meta') // 11 columns
     await pane.unmount()
     return label?.props?.flexShrink
   }
-  expect(await flexShrink(16)).toBe(0) // 11 + 4 for the card + 1 for the gap
+  expect(await flexShrink(16)).toBe(0) // 11 + 4 for the indent + 1 for the gap
   expect(await flexShrink(15)).toBe(1)
 })
 
 const cleanBranch = { slug: 'x', head: 'a'.repeat(40), ci: 'CI aaaaaaa success', state: 'ready', verdict: `MERGE @${'a'.repeat(40)}`, behind: null }
 
-test('pane: the Work tab marks a failing branch, seen from any tab', async ($, on) => {
-  deskStub(on, { s: json({ branches: [{ ...cleanBranch, ci: 'CI aaaaaaa failure', state: 'CI failed' }] }) }, [])
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await wait()
-  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await pane.find({ type: 'Text', text: '●' }))?.props?.color).toBe('red')
-  expect((await pane.findAll({ type: 'Box' })).find((b) => b.text?.startsWith('Open branches'))?.props?.borderColor).toBe('red')
-  await pane.press({ key: 'tab-todos' })
-  await wait()
-  expect((await pane.find({ type: 'Text', text: '●' }))?.props?.color).toBe('red')
-  await pane.unmount()
-})
-
-for (const [name, branches, border] of [
-  ['all is well', [cleanBranch], { borderColor: 'green' }],
-  ['a branch is in progress', [{ ...cleanBranch, state: 'needs review', verdict: null }], { borderColor: 'orange' }],
-  ['there are no branches', [], { borderDimColor: true }],
+for (const [name, branches, line] of [
+  ['a branch fails', [{ ...cleanBranch, ci: 'CI aaaaaaa failure', state: 'CI failed' }], { text: '1 CI failed', color: 'red' }],
+  ['a branch needs review', [{ ...cleanBranch, state: 'needs review', verdict: null }], { text: '1 needs review', color: 'orange' }],
+  ['all is well', [cleanBranch], { text: '✓ All clear', color: 'green' }],
+  ['there are no branches', [], { text: '✓ All clear', color: 'green' }],
 ] as const) {
-  test(`pane: no mark on the Work tab while ${name}`, async ($, on) => {
+  test(`pane: the attention line while ${name}`, async ($, on) => {
     deskStub(on, { s: json({ branches: [...branches] }) }, [])
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await wait()
     const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    expect((await pane.findAll({ type: 'Box' })).find((b) => b.text?.startsWith('Open branches'))?.props).toMatchObject(border)
-    await pane.press({ key: 'tab-todos' }) // the Work tab's own rows carry dots
-    await wait()
-    expect(await pane.find({ type: 'Button', key: 'tab-work' })).toBeTruthy() // the status loaded: an absent dot means something
-    expect(await pane.find({ type: 'Text', text: '●' })).toBeFalsy()
+    const at = await pane.find({ type: 'Text', text: line.text })
+    expect([at?.text, at?.props?.color]).toEqual([line.text, line.color])
     await pane.unmount()
   })
 }
 
-test('pane: status colours for quota, pull requests and card borders', () => {
+test('pane: the attention line is never clear while the trunk CI is red or a branch CI is unknown', async ($, on) => {
+  deskStub(on, { s: json({ roots: [{ id: 'kit', kind: 'git', path: '/k', defaultBranch: 'develop', sha: H, ci: 'failure' }] }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ type: 'Text', text: /^1 trunk CI red$/ }))?.props?.color).toBe('red')
+  expect(await pane.find({ type: 'Text', text: /All clear/ })).toBeFalsy()
+  await pane.unmount()
+})
+
+test('pane: the Needs-you strip wraps: a Box of one Text per item', async ($, on) => {
+  deskStub(on, { s: json({ decisions: TWO, branches: [br({ state: 'fixes needed' })] }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 20 } })
+  expect(await needs(pane)).toEqual(['2 decisions waiting', '1 fixes needed'])
+  await pane.unmount()
+})
+
+test('pane: status colours for the quota', () => {
   const window = (pct: number) => ({ name: '5h', pct, until: null })
   expect(quotaColor({ rows: [window(10), window(85)], tail: '' })).toBe('red') // the highest window decides
   expect(quotaColor({ rows: [window(60)], tail: '' })).toBe('orange')
   expect(quotaColor({ rows: [], tail: '' })).toBe('green')
-  const pr = { slug: 'x', number: 1, comments: 0, unresolved: 0, sinceHead: 0 }
-  expect(prColor({ ...pr, decision: 'CHANGES_REQUESTED' })).toBe('red')
-  expect(prColor({ ...pr, decision: 'APPROVED' })).toBe('green')
-  expect(prColor({ ...pr, decision: 'APPROVED', unresolved: 1 })).toBe('orange')
-  expect(prColor({ ...pr, decision: 'APPROVED', sinceHead: 1 })).toBe('orange')
-  expect(prColor({ ...pr, decision: 'REVIEW_REQUIRED' })).toBe('orange')
-  expect(worst(['green', undefined, 'orange', 'red'])).toBe('red')
-  expect(worst(['green', 'orange'])).toBe('orange')
-  expect(worst([undefined])).toBeUndefined()
-  expect(branchColor(cleanBranch)).toBe('green')
-  expect(branchColor({ ...cleanBranch, state: 'rebase' })).toBe('orange')
-  expect(branchColor({ ...cleanBranch, state: 'CI failed' })).toBe('red')
 })
 
 test('pane: band shows decisions and near-full, hides when neither', async ($, on) => {
@@ -717,12 +841,15 @@ test('/decide T-n --pick ... splits for the CLI, so it refuses a mistyped value;
   expect(await sent('T-5 --pick=2')).toEqual(['decide', 'T-5', '--pick=2'])
 })
 
-test('in a desk the meters head the pane', async ($, on) => {
+test('in a desk the meters sit folded at the pane\'s foot', async ($, on) => {
   deskStub(on, { s: json() }, [])
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 84_000, window: 200_000, percent: 42 }, rateLimits: [{ kind: 'seven_day', percentUsed: 7 }] } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /7d/ })).toBeFalsy()
+  await pane.press({ key: 'meters' })
+  await wait()
   expect((await pane.find({ type: 'Text', text: /7d/ }))?.text).toBe('7d ▰▱▱▱▱▱▱▱▱▱ 7% · collecting burn rate')
   expect((await pane.find({ type: 'Text', text: /84k/ }))?.text).toBe('▰▰▰▰▱▱▱▱▱▱ 42%  84k/200k')
   await pane.unmount()
@@ -735,6 +862,8 @@ test('pane: warm toggle flips from onPress', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'meters' })
+  await wait()
   expect((await ui.find({ type: 'Button', key: 'warm' }))?.text).toBe('auto')
   expect(shown.at(-1)).toContain('warm auto')
   await ui.press({ key: 'warm' })
@@ -755,6 +884,8 @@ test('pane: two warm presses before a redraw leave the atom and the status line 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'meters' })
+  await wait()
   await ui.press({ key: 'warm' })
   await ui.press({ key: 'warm' })
   await wait()
@@ -797,9 +928,10 @@ const REFUSED = { exitCode: 1, stdout: '', stderr: 'decide: T-5 is not a waiting
 type Print = string | Error | { exitCode: number; stdout: string; stderr: string }
 type Answer = string | { deny: string } | (() => unknown)
 // A press with only the plugin's own hooks answering /decide: `prints` are desk decide's replies in order, `answers` the dialog's.
-function pressStub(on: On, prints: Print[], answers: Answer[] = [], draft = '') {
+function pressStub(on: On, prints: Print[], answers: Answer[] = [], draft = '', extra: Parameters<typeof deskStub>[4] = {}) {
   const d = { status: { s: json({ decisions: TWO }) }, argv: [] as string[][], asks: [] as { question: string; choices: string[] }[], toasts: [] as string[], filled: [] as string[] }
   deskStub(on, d.status, d.argv, 0, {
+    ...extra,
     decide: () => {
       const p = prints.shift() ?? ''
       if (p instanceof Error) throw p
@@ -887,30 +1019,151 @@ test('typed /decide: no surface to draw on gives the printed text and no dialog'
   expect(r.text).toContain('T-5')
 })
 
+test('pane: pressing an option twice records one ruling', async ($, on) => {
+  const d = pressStub(on, [REC, REC])
+  d.status.s = json({ decisions: [{ id: 'T-5', title: 'pick A', options: [{ label: 'keep' }, { label: 'drop' }] }] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await Promise.all([ui.press({ key: 'pick-T-5-1' }), ui.press({ key: 'pick-T-5-1' })])
+  await wait()
+  await wait()
+  await ui.unmount()
+  expect(decides(d)).toEqual([['T-5', 'keep']])
+})
+
+test('pane: Other… on a decision ruled since the last look asks the one now waiting', async ($, on) => {
+  const opts = [{ label: 'keep' }, { label: 'drop' }]
+  const d = pressStub(on, [NONE, printed('T-6', ['left', 'right']), REC, NONE], ['right'])
+  d.status.s = json({ decisions: [{ id: 'T-5', title: 'pick A', options: opts }, { id: 'T-6', title: 'pick B', options: [{ label: 'left' }, { label: 'right' }] }] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  d.status.s = json({ decisions: [{ id: 'T-6', title: 'pick B', options: [{ label: 'left' }, { label: 'right' }] }] }) // T-5 was ruled from the CLI
+  await ui.press({ key: 'other-T-5' })
+  for (let i = 0; i < 20 && !d.asks.length; i++) await wait()
+  await wait()
+  await ui.unmount()
+  expect(d.asks.map((a) => a.question.split('\n')[0])).toEqual(['T-6: pick'])
+  expect(decides(d).slice(0, 2)).toEqual([['--json', 'T-5'], ['--json']]) // T-5 reads null, so the plain read follows
+  expect(decides(d).some((a) => a[0] === 'T-5')).toBe(false)
+})
+
+test('pane: a branch whose PR has changes requested draws a red review pill and is not All clear', async ($, on) => {
+  deskStub(on, { s: json({
+    branches: [br({ slug: 'x' })],
+    prs: [{ slug: 'x', number: 7, decision: 'CHANGES_REQUESTED', comments: 1, unresolved: 2, sinceHead: 0 }],
+  }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ type: 'Box', text: /^changes requested · 2 unresolved$/ }))?.props?.backgroundColor).toBe('red')
+  expect(await pane.find({ type: 'Text', text: /All clear/ })).toBeFalsy()
+  await pane.unmount()
+})
+
+test('pane: a lone branch with no CI run yet is never All clear', async ($, on) => {
+  deskStub(on, { s: json({ branches: [br({ state: 'no CI yet', ci: 'no CI run', verdict: null })] }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ type: 'Text', text: /All clear/ })).toBeFalsy()
+  expect(await needs(pane)).toEqual(['1 no CI run'])
+  await pane.unmount()
+})
+
+test('pane: Other… asks the decision now waiting even while a status run is in flight', async ($, on) => {
+  const opts = [{ label: 'keep' }, { label: 'drop' }]
+  const ticks: (() => void)[] = [], gates: (() => void)[] = []
+  let armed = false
+  const d = pressStub(on, [NONE, printed('T-6', ['left', 'right']), REC, NONE], ['right'], '', {
+    ticks,
+    hold: () => armed ? ((armed = false), new Promise<void>((r) => gates.push(r))) : Promise.resolve(),
+  })
+  d.status.s = json({ decisions: [{ id: 'T-5', title: 'pick A', options: opts }, { id: 'T-6', title: 'pick B', options: [{ label: 'left' }, { label: 'right' }] }] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  d.status.s = json({ decisions: [{ id: 'T-6', title: 'pick B', options: [{ label: 'left' }, { label: 'right' }] }] }) // T-5 was ruled from the CLI
+  armed = true
+  for (const run of ticks.splice(0)) run() // the minute run starts and stays open
+  await wait()
+  await ui.press({ key: 'other-T-5' })
+  for (let i = 0; i < 20 && !d.asks.length; i++) await wait()
+  gates.forEach((g) => g())
+  await wait()
+  await ui.unmount()
+  expect(d.asks.map((a) => a.question.split('\n')[0])).toEqual(['T-6: pick'])
+})
+
+test('pane: a dim · sits between the Needs-you items', async ($, on) => {
+  deskStub(on, { s: json({ decisions: TWO, branches: [br({ state: 'CI failed', ci: 'CI aaaaaaa failure', verdict: null })] }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const dots = await pane.findAll({ type: 'Text', text: '·' })
+  expect(dots).toHaveLength(1)
+  await pane.unmount()
+})
+
+test('pane: Other… under the second decision asks that decision, not the first waiting one', async ($, on) => {
+  const two = [{ id: 'T-5', title: 'pick A', options: [{ label: 'keep' }, { label: 'drop' }] }, { id: 'T-6', title: 'pick B', context: 'why B', options: [{ label: 'left', why: 'old' }, { label: 'right' }] }]
+  const d = pressStub(on, [printed('T-6', [{ label: 'left', why: 'old' }, 'right'], 'pick B', 'why B'), REC, NONE], ['right'])
+  d.status.s = json({ decisions: two })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'other-T-6' })
+  for (let i = 0; i < 20 && !d.asks.length; i++) await wait()
+  await wait()
+  await ui.unmount()
+  expect(d.asks).toHaveLength(1)
+  expect(d.asks[0]!.question).toContain('T-6: pick B')
+  expect(d.asks[0]!.question).toContain('Recommended: left - old')
+  expect(d.asks[0]!.choices).toEqual(['left', 'right'])
+  expect(decides(d).filter((a) => a[0] === 'T-6')).toEqual([['T-6', 'right']])
+  expect(decides(d)[0]).toEqual(['--json', 'T-6'])
+  expect(decides(d).some((a) => a[0] === 'T-5')).toBe(false)
+})
+
+test('pane: Other… when reading the pressed decision fails: a toast, no dialog, nothing recorded', async ($, on) => {
+  const two = [{ id: 'T-5', title: 'pick A', options: [{ label: 'keep' }, { label: 'drop' }] }, { id: 'T-6', title: 'pick B', options: [{ label: 'left' }, { label: 'right' }] }]
+  const d = pressStub(on, [{ exitCode: 1, stdout: '', stderr: 'decide: read failed\n' }])
+  d.status.s = json({ decisions: two })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'other-T-6' })
+  for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
+  await ui.unmount()
+  expect(d.asks).toEqual([])
+  expect(d.toasts).toEqual(['decide: read failed'])
+  expect(decides(d)).toEqual([['--json', 'T-6']])
+})
+
 for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, surface: 'terminal' }]] as const) {
   type Driver = Parameters<TestBody>[0]
-  // The pane's Button is on its Decisions tab.
-  const mount = async ($: Driver) => {
-    const ui = await $.ui.mount(site)
-    if (where === 'pane') { await ui.press({ key: 'tab-decisions' }); await wait() }
-    return ui
-  }
+  // The pane's walk starts at `Other…` under the first decision.
+  const btn = (id: string, n: number) => where === 'band' ? { key: 'decide', text: `Decide (${n})` } : { key: `other-${id}`, text: 'Other…' }
+  const mount = ($: Driver) => $.ui.mount(site)
+  // The first decide call: the pane reads the pressed decision, the band the first waiting one.
+  const J = (id = 'T-5') => where === 'band' ? ['--json'] : ['--json', id]
   // Every walk but a silent one ends in a toast, and a fill follows its toast.
-  const press = async ($: Driver, d: { toasts: string[] }) => {
+  const press = async ($: Driver, d: { toasts: string[] }, id = 'T-5') => {
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await wait()
     const ui = await mount($)
-    expect((await ui.find({ type: 'Button', key: 'decide' }))?.text).toBe('Decide (2)')
-    await ui.press({ key: 'decide' })
+    expect((await ui.find({ type: 'Button', key: btn(id, 2).key }))?.text).toBe(btn(id, 2).text)
+    await ui.press({ key: btn(id, 2).key })
     for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
     await wait()
     await ui.unmount()
   }
 
   test(`${where} press: only the plugin answers: desk decide runs`, async ($, on) => {
-    const d = pressStub(on, [NONE])
+    const d = pressStub(on, [NONE, NONE])
     await press($, d)
-    expect(decides(d)).toEqual([['--json']])
+    expect(decides(d)).toEqual(where === 'band' ? [['--json']] : [['--json', 'T-5'], ['--json']])
   })
 
   test(`${where} press: an old todo's rationale is visible in the question, and only the short label is recorded (T-151)`, async ($, on) => {
@@ -919,14 +1172,15 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
       { label: 'Allow as before', why: 'no false refusals, but an unparseable line can hide a push from this guard' },
     ]
     const d = pressStub(on, [printed('T-151', options, 'A push the guard cannot parse', 'From the merge-policy review'), REC, NONE], ['Refuse'])
-    await press($, d)
+    d.status.s = json({ decisions: [{ id: 'T-151', title: 'A push the guard cannot parse' }, ...TWO.slice(1)] }) // the pressed decision is the one the fresh read prints
+    await press($, d, 'T-151')
     const q = d.asks[0]!.question
     expect(q).toContain('T-151: A push the guard cannot parse')
     expect(q).toContain('From the merge-policy review')
     expect(q).toContain(`Recommended: Refuse - ${options[0]!.why}`)
     expect(q).toContain(`Or: Allow as before - ${options[1]!.why}`)
     expect(d.asks[0]!.choices).toEqual(['Refuse', 'Allow as before'])
-    expect(decides(d)).toEqual([['--json'], ['T-151', 'Refuse'], ['--json']])
+    expect(decides(d)).toEqual([J('T-151'), ['T-151', 'Refuse'], ['--json']])
   })
 
   test(`${where} press: output that is not JSON: a toast, no dialog, nothing recorded`, async ($, on) => {
@@ -934,7 +1188,7 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
     await press($, d)
     expect(d.asks).toEqual([])
     expect(d.toasts).toHaveLength(1)
-    expect(decides(d)).toEqual([['--json']])
+    expect(decides(d)).toEqual([J()])
   })
 
   test(`${where} press: asks and records the chosen label, and the pane refreshes`, async ($, on) => {
@@ -943,7 +1197,7 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
     await wait()
     d.status.s = json({ decisions: [{ id: 'T-6', title: 'pick B' }] }) // from here only a refresh can show T-6
     const ui = await mount($)
-    await ui.press({ key: 'decide' })
+    await ui.press({ key: btn('T-5', 2).key })
     for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
     await wait()
     await ui.unmount()
@@ -951,22 +1205,22 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
     expect(d.asks[0]!.question).toContain('T-5: pick A')
     expect(d.asks[0]!.question).toContain('Recommended: (a) keep')
     expect(d.asks[0]!.choices).toEqual(KD)
-    expect(decides(d)).toEqual([['--json'], ['T-5', '(b) drop'], ['--json']])
+    expect(decides(d)).toEqual([J(), ['T-5', '(b) drop'], ['--json']])
     const again = await mount($)
-    expect((await again.find({ type: 'Button', key: 'decide' }))?.text).toBe('Decide (1)')
+    expect((await again.find({ type: 'Button', key: btn('T-6', 1).key }))?.text).toBe(btn('T-6', 1).text)
     await again.unmount()
   })
 
   test(`${where} press: records typed text`, async ($, on) => {
     const d = pressStub(on, [printed('T-5', KD), REC, NONE], ['neither, wait for v0.4'])
     await press($, d)
-    expect(decides(d)).toEqual([['--json'], ['T-5', 'neither, wait for v0.4'], ['--json']])
+    expect(decides(d)).toEqual([J(), ['T-5', 'neither, wait for v0.4'], ['--json']])
   })
 
   test(`${where} press: a clicked label reading like --pick goes as one argument`, async ($, on) => {
     const d = pressStub(on, [printed('T-5', ['Keep', '--pick 1']), REC, NONE], ['--pick 1'])
     await press($, d)
-    expect(decides(d)).toEqual([['--json'], ['T-5', '--pick 1'], ['--json']])
+    expect(decides(d)).toEqual([J(), ['T-5', '--pick 1'], ['--json']])
   })
 
   test(`${where} press: a picked label is recorded as it is; the same text typed under Other is scrubbed`, async ($, on) => {
@@ -1028,7 +1282,7 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
     await press($, d)
     expect(d.asks.map((a) => a.choices)).toEqual([KD, ['(c) now', '(d) later']])
     expect(d.asks[1]!.question).toContain('T-6: pick B')
-    expect(decides(d)).toEqual([['--json'], ['T-5', '(a) keep'], ['--json'], ['T-6', '(d) later'], ['--json']])
+    expect(decides(d)).toEqual([J(), ['T-5', '(a) keep'], ['--json'], ['T-6', '(d) later'], ['--json']])
     expect(d.toasts.at(-1)).toContain('No owner decisions waiting.')
     expect(d.toasts).toHaveLength(1)
   })
@@ -1043,7 +1297,7 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
   test(`${where} press: declined: nothing recorded or filled, a toast of the reason, no next question`, async ($, on) => {
     const d = pressStub(on, [printed('T-5', KD)], [{ deny: 'the owner closed it' }])
     await press($, d)
-    expect(decides(d)).toEqual([['--json']])
+    expect(decides(d)).toEqual([J()])
     expect(d.filled).toEqual([])
     expect(d.asks).toHaveLength(1)
     expect(d.toasts.join('\n')).toContain('the owner closed it')
@@ -1077,7 +1331,7 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
   }
 
   test(`${where} press: nothing printed: no dialog, nothing filled`, async ($, on) => {
-    const d = pressStub(on, [NONE])
+    const d = pressStub(on, [NONE, NONE])
     await press($, d)
     expect(d.asks).toEqual([])
     expect(d.filled).toEqual([])
@@ -1089,10 +1343,10 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await wait()
     const ui = await mount($)
-    await ui.press({ key: 'decide' })
+    await ui.press({ key: btn('T-5', 2).key })
     await wait()
     expect(d.toasts).toEqual([])
-    await ui.press({ key: 'decide' })
+    await ui.press({ key: btn('T-5', 2).key })
     for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
     await ui.unmount()
     expect(d.toasts[0]).toContain('desk decide failed')
@@ -1101,9 +1355,10 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
 
   test(`${where} press: a newer id than the status's: the one read fresh is asked and ruled`, async ($, on) => {
     const d = pressStub(on, [printed('T-60', KD, 'newer'), REC, NONE], ['(a) keep'])
-    await press($, d)
+    d.status.s = json({ decisions: [{ id: 'T-60', title: 'newer' }, ...TWO.slice(1)] })
+    await press($, d, 'T-60')
     expect(d.asks[0]!.question).toContain('T-60: newer')
-    expect(decides(d)).toEqual([['--json'], ['T-60', '(a) keep'], ['--json']])
+    expect(decides(d)).toEqual([J('T-60'), ['T-60', '(a) keep'], ['--json']])
   })
 
   test(`${where} press: a second press while the dialog is open does nothing`, async ($, on) => {
@@ -1112,16 +1367,16 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
     await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
     await wait()
     const ui = await mount($)
-    await ui.press({ key: 'decide' })
+    await ui.press({ key: btn('T-5', 2).key })
     for (let i = 0; i < 20 && !d.asks.length; i++) await wait()
-    await ui.press({ key: 'decide' })
+    await ui.press({ key: btn('T-5', 2).key })
     await wait()
     expect(d.asks).toHaveLength(1)
-    expect(decides(d)).toEqual([['--json']])
+    expect(decides(d)).toEqual([J()])
     settle('(a) keep')
     for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
     await ui.unmount()
-    expect(decides(d)).toEqual([['--json'], ['T-5', '(a) keep'], ['--json']])
+    expect(decides(d)).toEqual([J(), ['T-5', '(a) keep'], ['--json']])
   })
 
   for (const [how, failure] of [['declined', { deny: 'closed' }], ['thrown', () => { throw new Error('boom') }]] as const) {
@@ -1131,7 +1386,7 @@ for (const [where, site] of [['band', BAND('terminal')], ['pane', { ...PANE, sur
       expect(d.toasts).toHaveLength(1)
       d.toasts.length = 0
       const ui = await mount($)
-      await ui.press({ key: 'decide' })
+      await ui.press({ key: btn('T-5', 2).key })
       for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
       await ui.unmount()
       expect(d.asks).toHaveLength(2)
@@ -1174,7 +1429,8 @@ test('pane: this session\'s agents show once, from the engine when it lists them
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /look live/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /· look$/ })).toBeFalsy()
-  expect(await ui.find({ type: 'Text', text: /· other$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /· other$/ })).toBeFalsy() // a session is one line: its agents are a count
+  expect((await ui.find({ type: 'Text', text: /^● bbbbbbbb · 1 agent$/ }))?.text).toBeTruthy()
   await ui.unmount()
 })
 
@@ -1187,6 +1443,8 @@ test('register: compose records the output style and leaves the result unchanged
   const r = await $.prompt.compose({ model: 'm', promptModel: 'm', tools: [], surfaces: [], outputStyle: { name: 'Explanatory', isKeepingCodingInstructions: true }, traits: [] })
   expect(r.sections).toEqual(sections)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'meters' })
+  await wait()
   expect((await ui.find({ type: 'Text', text: /Explanatory/ }))?.text).toBe('Explanatory')
   await ui.unmount()
 })
@@ -1197,4 +1455,134 @@ test('a value an earlier version stored is declined', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /Loading desk status/ }))?.text).toBe('Loading desk status…')
   await ui.unmount()
+})
+
+// A preview decision (T-430): the rows are a checklist and option 1 becomes one Confirm; the CLI gates every rule.
+const ROWS = [
+  { id: 'a', kind: 'skill', title: 'Alpha', parent: 'p', labels: ['x', 'y'] },
+  { id: 'b', kind: 'skill', title: 'Beta' },
+  { id: 'c', kind: 'agent', title: 'Gamma' },
+]
+const CHECK = { id: 'T-7', title: 'apply rows', options: [{ label: 'Apply', why: 'all checked' }, { label: 'Skip' }], preview: ROWS }
+const printedPreview = `${JSON.stringify({ ...CHECK, context: null })}\n`
+async function checklist($: Parameters<TestBody>[0], on: On, prints: Print[] = [REC, REC]) {
+  const d = pressStub(on, prints)
+  d.status.s = json({ decisions: [CHECK] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  return { d, pane: await $.ui.mount({ ...PANE, surface: 'terminal' }) }
+}
+
+test('pane: checklist draws one toggle per row with its facts, no option-1 Button, and Confirm (3 of 3)', async ($, on) => {
+  const { pane } = await checklist($, on)
+  expect((await pane.find({ type: 'Button', key: 'row-T-7-a' }))?.text).toBe('☑ a skill · Alpha · in p · x, y')
+  expect((await pane.find({ type: 'Button', key: 'row-T-7-b' }))?.text).toBe('☑ b skill · Beta')
+  expect(await pane.find({ type: 'Button', key: 'row-T-7-c' })).toBeTruthy()
+  expect(await pane.find({ type: 'Button', key: 'pick-T-7-1' })).toBeFalsy()
+  expect((await pane.find({ type: 'Button', key: 'confirm-T-7' }))?.text).toBe('Confirm (3 of 3)')
+  expect((await pane.find({ type: 'Button', key: 'pick-T-7-2' }))?.text).toBe('Skip')
+  await pane.unmount()
+})
+
+test('pane: unchecking b then Confirm runs decide --rows a,c --pick 1', async ($, on) => {
+  const { d, pane } = await checklist($, on)
+  await pane.press({ key: 'row-T-7-b' })
+  expect((await pane.find({ type: 'Button', key: 'confirm-T-7' }))?.text).toBe('Confirm (2 of 3)')
+  await pane.press({ key: 'confirm-T-7' })
+  await wait()
+  await pane.unmount()
+  expect(decides(d)).toEqual([['T-7', '--rows', 'a,c', '--pick', '1']])
+})
+
+test('pane: the checklist selection survives a repaint from a new status', async ($, on) => {
+  const { d, pane } = await checklist($, on)
+  await pane.press({ key: 'row-T-7-b' })
+  d.status.s = json({ decisions: [{ ...CHECK, title: 'apply rows again' }] })
+  await pane.press({ key: 'refresh' })
+  await wait()
+  await wait()
+  expect(await pane.find({ type: 'Text', text: 'T-7 apply rows again' })).toBeTruthy()
+  expect((await pane.find({ type: 'Button', key: 'row-T-7-b' }))?.text).toBe('☐ b skill · Beta')
+  expect((await pane.find({ type: 'Button', key: 'confirm-T-7' }))?.text).toBe('Confirm (2 of 3)')
+  await pane.unmount()
+})
+
+test('pane: Confirm with nothing checked runs nothing', async ($, on) => {
+  const { d, pane } = await checklist($, on)
+  for (const id of ['a', 'b', 'c']) await pane.press({ key: `row-T-7-${id}` })
+  await pane.press({ key: 'confirm-T-7' })
+  await wait()
+  const confirm = await pane.find({ type: 'Button', key: 'confirm-T-7' })
+  expect([confirm?.text, confirm?.props?.dimColor]).toEqual(['Confirm (0 of 3)', true])
+  await pane.unmount()
+  expect(decides(d)).toEqual([])
+})
+
+test('pane: re-checking a row after unchecking it sends all three', async ($, on) => {
+  const { d, pane } = await checklist($, on)
+  await pane.press({ key: 'row-T-7-b' })
+  await pane.press({ key: 'row-T-7-b' })
+  expect((await pane.find({ type: 'Button', key: 'confirm-T-7' }))?.text).toBe('Confirm (3 of 3)')
+  await pane.press({ key: 'confirm-T-7' })
+  await wait()
+  await pane.unmount()
+  expect(decides(d)).toEqual([['T-7', '--rows', 'a,b,c', '--pick', '1']])
+})
+
+test('pane: Confirm pressed twice runs decide once', async ($, on) => {
+  const { d, pane } = await checklist($, on)
+  await Promise.all([pane.press({ key: 'confirm-T-7' }), pane.press({ key: 'confirm-T-7' })])
+  await wait()
+  await pane.unmount()
+  expect(decides(d)).toEqual([['T-7', '--rows', 'a,b,c', '--pick', '1']])
+})
+
+test('pane: option 2 of a checklist decision still records its label', async ($, on) => {
+  const { d, pane } = await checklist($, on)
+  await pane.press({ key: 'pick-T-7-2' })
+  await wait()
+  await pane.unmount()
+  expect(decides(d)).toEqual([['T-7', 'Skip']])
+})
+
+test('pane: Other… on a checklist decision opens no dialog: a toast names the checklist and /decide T-7 is filled', async ($, on) => {
+  const { d, pane } = await checklist($, on, [printedPreview])
+  await pane.press({ key: 'other-T-7' })
+  for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
+  await wait()
+  await pane.unmount()
+  expect(d.asks).toEqual([])
+  expect(d.toasts[0]).toMatch(/checklist/)
+  expect(d.filled).toEqual(['/decide T-7 '])
+})
+
+test('typed /decide with no arguments opens no dialog for a checklist decision: the plain text answers', async ($, on) => {
+  const d = pressStub(on, [printedPreview, printedPreview])
+  const r = await typedDecide($, on, d)
+  expect(d.asks).toEqual([])
+  expect(d.toasts).toEqual([])
+  expect(JSON.stringify(r)).not.toMatch(/answer in the dialog/)
+})
+
+test('the band Decide Button on a checklist decision opens no dialog: a toast and /decide T-7 fill', async ($, on) => {
+  const d = pressStub(on, [printedPreview])
+  d.status.s = json({ decisions: [CHECK] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount(BAND('terminal'))
+  await ui.press({ key: 'decide' })
+  for (let i = 0; i < 20 && !d.toasts.length; i++) await wait()
+  await wait()
+  await ui.unmount()
+  expect(d.asks).toEqual([])
+  expect(d.toasts[0]).toMatch(/checklist/)
+  expect(d.filled).toEqual(['/decide T-7 '])
+})
+
+test('typed /decide T-7 --rows a,c --pick 1 reaches the CLI as five arguments', async ($, on) => {
+  const d = pressStub(on, [REC])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  await $.command.run({ command: 'decide', args: 'T-7 --rows a,c --pick 1', ...RUN })
+  expect(decides(d)).toEqual([['T-7', '--rows', 'a,c', '--pick', '1']])
 })

@@ -55,10 +55,20 @@ export const register: Register = (on) => {
     const r = await next(e)
     desk = await inDesk($)
     await startMeters($, desk)
-    if (desk) hold = newHold(await $.clock.now(), (await $.session.usage().catch(() => undefined))?.context.tokens ?? 0)
+    // /reload-plugins re-runs this in a live session: the last main request time, stored by the tick, survives it
+    const keyOf = async () => `warm-last-main:${await Promise.resolve($.session.id()).catch(() => '')}` // the id changes on /clear, so the tick asks each time
+    if (desk) {
+      const stored = await Promise.resolve($.store.get(await keyOf())).catch(() => undefined)
+      hold = newHold(await $.clock.now(), (await $.session.usage().catch(() => undefined))?.context.tokens ?? 0, typeof stored === 'number' ? stored : undefined)
+    }
+    let saved = 0
     $.clock.every(TICK, () => {
       void meter($).catch(() => {})
       if (!desk) return
+      if (hold.lastMainAt !== saved && !hold.unknown) {
+        const at = (saved = hold.lastMainAt)
+        void keyOf().then((k) => $.store.set(k, at)).catch(() => {})
+      }
       void tick(hold, {
         now: () => $.clock.now(),
         // shortcut: age is first-seen on the minute tick; switch to agent.spawn if AgentInfo never gains a start time
@@ -69,8 +79,14 @@ export const register: Register = (on) => {
       }).catch(() => {})
     })
     void meter($).catch(() => {})
-    if (desk) await startPane($, e.isInteractive || attached).catch(() => {}) // the Desk pane (pane.tsx)
+    // a surface already attached counts too: after /reload-plugins `attached` is reset and no attach fires again
+    if (desk) await startPane($, e.isInteractive || attached || (await $.session.surfaces().catch(() => [])).length > 0).catch(() => {}) // the Desk pane (pane.tsx)
     return r
+  })
+  // session.end fires on a real end only, never on a reload, so the key survives exactly the reloads it is for
+  on('session.end', async ($, e, next) => {
+    await Promise.resolve($.store.delete(`warm-last-main:${e.sessionId}`)).catch(() => {})
+    return next(e)
   })
   // The VS Code extension and the desktop app run the SDK (isInteractive false, no surface); the editor
   // attaches later. A surface attaching starts the pane too; a REPL that also gets a phone starts it once.

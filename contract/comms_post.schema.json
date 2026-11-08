@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/comms_post",
+  "title": "comms_post",
+  "description": "Post one note to the shared comms channel under a slug.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["slug", "text"],
+      "properties": {
+        "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "text": { "type": "string" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" }
+      }
+    }
+  }
+}

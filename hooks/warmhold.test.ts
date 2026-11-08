@@ -163,6 +163,16 @@ test('a resumed session (context at start) is cold until its first main request,
   expect(coldSend(newHold(1000), 1000 + 5 * 60e3, 330_000, false)).toBe(null) // a fresh start is warm
 })
 
+test('a reload with a stored last-request time keeps the cache warm; with none, the warning says the age is unknown', () => {
+  const now = 100 * 60e3
+  expect(coldSend(newHold(now, 105_000, now - 5 * 60e3), now + 11 * 60e3, 105_000, false)).toBe(null)
+  const c = coldSend(newHold(now, 105_000), now + 11 * 60e3, 105_000, false)
+  expect(c?.text).toContain('cache age unknown after a restart')
+  expect(c?.text).not.toContain('cold for')
+  const old = coldSend(newHold(now, 105_000, now - 90 * 60e3), now, 105_000, false)
+  expect(old?.text).toContain('cold for 30m') // a known old age still says how long
+})
+
 test('in a desk, a send into a session that started with a big context warns at once', async ($, on) => {
   const logs: string[] = []
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
@@ -176,7 +186,34 @@ test('in a desk, a send into a session that started with a big context warns at 
   on('prompt.submit', (_$, e) => ({ text: e.text }))
   await $.session.start({ cwd: '/', surface: null, isInteractive: false })
   await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as never)
+  expect(logs.at(-1)).toContain('cache age unknown after a restart')
   expect(logs.at(-1)).toContain('re-writes ~330k tokens')
+})
+
+test('in a desk, a session start with a stored last-request time for its id gives no cold warning', async ($, on) => {
+  const logs: string[] = []
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 16 * 60e3 }))
+  on('session.id', () => ({ value: 'sid' }))
+  on('store.get', (_$, e) => ({ value: e.key === 'warm-last-main:sid' ? 5 * 60e3 : undefined }))
+  on('env.get', () => ({ value: undefined }))
+  on('ui.log', (_$, e) => { logs.push(e.text); return { value: undefined } })
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 105_000, window: 1_000_000, percent: 10 }, rateLimits: [] } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_$, e) => ({ text: e.text }))
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } } as never)
+  expect(logs.filter((l) => l.includes('cache'))).toEqual([])
+})
+
+declare const setTimeout: (fn: (...a: never[]) => void, ms: number) => unknown // the test child has it; the hooks' lib does not
+test('a session end deletes its stored last-request time', async ($, on) => {
+  const deleted: string[] = []
+  on('store.delete', async (_$, e) => { await new Promise((r) => setTimeout(r, 0)); deleted.push(e.key); return { value: undefined } })
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  await $.session.end({ sessionId: 'sid', reason: 'prompt_input_exit' } as never)
+  expect(deleted).toEqual(['warm-last-main:sid'])
 })
 
 test('a cold write arms the hold with no agents running; it disarms when the time is up', async () => {

@@ -2,15 +2,18 @@
 export type DeskStatus = {
   v: 2
   at: string
-  decisions: { id: string; title: string; options?: { label: string; why?: string }[] }[]
+  decisions: { id: string; title: string; context?: string | null; options?: { label: string; why?: string }[]; preview?: { id: string; kind: string; title: string; parent?: string; labels?: string[] }[] }[]
   active: { id: string; title: string; status: string; [k: string]: unknown }[]
   /** Open, blocked and active todos except an active one on a branch or claim (that one is in Work); active first, then by priority; never owner decisions, nor ideas unless active. */
   todos?: { id: string; title: string; status: string; [k: string]: unknown }[]
+  /** Open todos by kind, owner area left out; absent from an older CLI. */
+  counts?: { work: number; watch: number; parked: number }
   claims: { slug: string; from: string; ts: string; last: string | null }[]
   sessions: { session: string; title?: string; slug?: string; agents: { type: string; about: string }[] }[] | null
-  roots: { id: string; kind: string; path: string; gh?: string; defaultBranch?: string; merge?: 'direct' | 'review'; sha?: string }[]
+  roots: { id: string; kind: string; path: string; gh?: string; defaultBranch?: string; merge?: 'direct' | 'review'; sha?: string; ci?: string; noCheck?: true }[]
   branches: { slug: string; head: string; ci: string; state: string; verdictOld?: true; verdict: string | null; behind: { base: string; n: number } | null; pr?: { number: number; state: string; url: string; stale?: boolean } }[]
   prs: { slug: string; number: number; decision: string; comments: number; unresolved: number; sinceHead: number }[] | null
+  teammatePrs: { repo: string; number: number; author: string; title: string; ci: 'success' | 'failure' | 'error' | 'pending' | 'expected' | 'none'; draft: boolean }[] | null
   overlaps: string[] | null
   tokens: { calls: number; fresh: number; cached: number; out: number } | null
   /** The active user layer: tasks below the shared value and values of the user file a floor raised; null when none is active. */
@@ -19,6 +22,10 @@ export type DeskStatus = {
     below: { task: string; model: string; effort: string; shared: { model: string; effort: string } }[]
     raised: { task: string; model: string; effort: string; replaced: { model?: string; effort?: string } }[]
   } | null
+  /** The plugin's 5h plan-quota reading (percent used, reset time as the engine gave it) while under 5 hours old and not reset; null otherwise. Absent from an older CLI. */
+  quota?: { pct: number; resetsAt: string | null; atMs: number } | null
+  /** The kit installed in the desk and the newest public release (no v); outdated only when latest is newer. */
+  version: { kit: string; latest: string | null; outdated?: true }
   /** Why the screen is partial: the refusal when desk.config.json is refused. Absent when there is none. */
   warnings?: string[]
   /** The text screen, byte for byte what `desk status` prints. */
@@ -47,8 +54,10 @@ declare module 'claude-code' {
       /** The output style's name; null for the default. */
       style: Shaped<string | null>
       agents: Shaped<AgentRow[]>
-      /** The pane's open tab: work, branches or desk. */
-      tab: Shaped<string>
+      /** The pane's folded sections the owner unfolded: todos, meters. */
+      open: Shaped<string[]>
+      /** Per preview decision id, the row ids the owner unchecked. */
+      unpicked: Shaped<Record<string, string[]>>
     }
   }
 }

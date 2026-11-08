@@ -3,13 +3,14 @@
   "publisher": "klintravis",
   "displayName": "Agent Desk",
   "description": "The desk's status and owner decisions in the VS Code sidebar, without Claude. Runs the desk's own CLI.",
-  "version": "0.9.1",
-  "license": "MIT",
+  "version": "0.10.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "repository": { "type": "git", "url": "https://github.com/klintravis/agent-desk" },
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Other"],
   "main": "./extension.js",
-  "activationEvents": ["workspaceContains:desk.config.json"],
+  "scripts": { "vscode:prepublish": "node bundle.mjs" },
+  "activationEvents": ["onStartupFinished", "workspaceContains:desk.config.json"],
   "capabilities": {
     "untrustedWorkspaces": { "supported": false, "description": "Runs the agent-desk CLI from the workspace's node_modules." },
     "virtualWorkspaces": false
@@ -20,23 +21,43 @@
     },
     "views": {
       "agentDesk": [
-        { "id": "agentDesk.decisions", "name": "Decisions", "when": "agentDesk.inDesk" },
-        { "id": "agentDesk.work", "name": "Work", "when": "agentDesk.inDesk" },
-        { "id": "agentDesk.todos", "name": "Todos", "when": "agentDesk.inDesk" }
+        { "type": "webview", "id": "agentDesk.desk", "name": "Desk", "when": "agentDesk.inDesk" }
       ]
+    },
+    "configuration": {
+      "title": "Agent Desk",
+      "properties": {
+        "agentDesk.harnesses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["claude", "copilot"],
+            "enumDescriptions": [
+              "Claude Code: install the agent-desk plugin from this extension, for your user.",
+              "GitHub Copilot: write the agents and skills into the open desk's .github folder."
+            ]
+          },
+          "uniqueItems": true,
+          "default": [],
+          "scope": "application",
+          "markdownDescription": "Which harnesses this extension registers, once per extension version. Run **Agent Desk: Register Harnesses** to do it again. Unticking one uninstalls nothing. `desk sync` keeps following `harnesses` in `desk.config.json`."
+        }
+      }
     },
     "commands": [
       { "command": "agentDesk.refresh", "title": "Refresh", "category": "Agent Desk", "icon": "$(refresh)" },
-      { "command": "agentDesk.decide", "title": "Decide", "category": "Agent Desk", "icon": "$(law)" }
+      { "command": "agentDesk.decide", "title": "Decide", "category": "Agent Desk", "icon": "$(law)" },
+      { "command": "agentDesk.register", "title": "Register Harnesses", "category": "Agent Desk" },
+      { "command": "agentDesk.setup", "title": "Set Up Desk", "category": "Agent Desk" }
     ],
     "menus": {
       "view/title": [
-        { "command": "agentDesk.decide", "when": "view == agentDesk.decisions", "group": "navigation" },
-        { "command": "agentDesk.refresh", "when": "view =~ /^agentDesk\\./", "group": "navigation" }
+        { "command": "agentDesk.refresh", "when": "view == agentDesk.desk", "group": "navigation" }
       ],
       "commandPalette": [
         { "command": "agentDesk.decide", "when": "agentDesk.inDesk" },
-        { "command": "agentDesk.refresh", "when": "agentDesk.inDesk" }
+        { "command": "agentDesk.refresh", "when": "agentDesk.inDesk" },
+        { "command": "agentDesk.setup", "when": "!agentDesk.inDesk" }
       ]
     }
   }

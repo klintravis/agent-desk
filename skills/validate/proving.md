@@ -20,7 +20,7 @@ The validator's steps; the claim format and what each kind proves are in `SKILL.
    test commit on the behaviour's assertion, not "module not found", and exit 0 on the head. When the
    receipt is `red: n/a <why>` (`new module` is valid when no assertion can fail before the module
    exists), skip the test-commit run and the order check, judge the why, and still run the head.
-   Run each command as `{ <cmd>; } > <scratch>/run.log 2>&1; echo "exit $?"; tail -5 <scratch>/run.log`;
+   Run each command as `{ <cmd>; } > <scratch>/<slug>-run.log 2>&1; echo "exit $?"; tail -5 <scratch>/<slug>-run.log`;
    report `verified: <cmd> | exit 0` only on a pass.
 4. Compare the raw outputs, not your memory of them. Run anything timing-sensitive at least 3 times.
 5. Judge each claim:
