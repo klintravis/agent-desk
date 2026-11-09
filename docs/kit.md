@@ -8,7 +8,7 @@
 |---|---|
 | Plugin | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/hooks.json` (registers `./register.ts`) |
 | Skills | `kickoff`, `handoff`, `orchestrate`, `decide`, `grill` (`/grill T-n`, manual only), `retro` (`/retro [<id8>|self]`, manual only; it, `untangle` and `ponytail-audit` run forked, without the conversation), `untangle` (`/untangle [area]`, manual only; its evidence comes from `scripts/untangle.mjs`), `walkthrough`, `post-review`, the approaches `fix`, `refactor` and `validate`, `stack-lens`, `structure-rubric`, `plain-voice`, `skill-authoring`, the vendored Ponytail set `ponytail`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, Cursor's vendored `thermo-nuclear-code-quality-review`, and `frontend-craft` (build and review rules for web UI; loaded by `frontend`) |
-| Agents | `implementer`, `frontend` (web UI: tsx, jsx, vue, svelte, css, scss, html; implements with `frontend-craft`; terminal panes and CLI output stay with `implementer`), `reviewer`, `structure-reviewer`, `validator`, `verifier`, `archiver`, `scribe`, `proposer`, `ci-triage`, `lead` (takes one started todo through the pipeline with nested agents to a MERGE verdict; never merges) |
+| Agents | `implementer`, `frontend` (web UI: tsx, jsx, vue, svelte, css, scss, html; implements with `frontend-craft`; terminal panes and CLI output stay with `implementer`), `reviewer`, `structure-reviewer`, `validator`, `verifier`, `archiver`, `scribe`, `proposer`, `ci-triage`, `lead` (takes one started todo through the pipeline with nested agents to a MERGE verdict, then merges its own branch) |
 | Mod | The Desk pane, the owner-decisions band, `/desk` and `/decide`, auto-compaction prune, cache warm-hold, the edit guard, the session meters (plan quota, context) and secret redaction |
 | Templates for `desk init` | `templates/AGENTS.md`, `templates/agent-rules.md` |
 | JSON Schemas of the desk files | `schemas/desk-config.schema.json`, `schemas/todo.schema.json`, `schemas/board.schema.json`, `schemas/decisions.schema.json` |
@@ -26,7 +26,7 @@ checks; the orchestrator names the lenses in each brief and the agent reads only
 picks them: one `<lens>: <reason>` line per lens the worktree matches (`security: hooks/redact.ts (+2)`), from path
 rules on its changed files, rules on the added lines of code files (not docs) and the todo's kind (`fix` brings
 `testing`, `perf` brings `perf`); nothing when none. A last `critical: <path>` line follows when a changed file matches the repo's `critical` globs; it is not a lens and raises the review level instead. At review, when it prints two or more lenses, each one except
-`typescript` gets its own fresh `reviewer` beside the main one, briefed with that lens's review file only; each posts
+`typescript` gets its own fresh `reviewer` beside the main one for a big or critical change (a smaller one adds only `security`, when printed), briefed with that lens's review file only; each posts
 a verdict and its findings join the one must-fix list. `structure-reviewer` (opus,
 medium effort, read-only) runs the `structure-rubric` skill, a 3.5 KB condensed form of Cursor's thermo-nuclear
 maintainability rubric (the full vendored skill stays for asking by name), beside the `reviewer` when the change's

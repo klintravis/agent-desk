@@ -381,6 +381,22 @@ test('Agent, SendMessage, SubagentHandback, AskUserQuestion, WebSearch and WebFe
   expect(JSON.stringify(await $.tool.call({ tool: 'Write', content: 'x' } as never))).not.toContain(key)
 })
 
+test('an errored Bash result holding an address comes back as an error text, not a string where an object is expected', async ($, on) => {
+  const mail = `${a(6)}@${a(8)}.io`
+  on('ui.notice', () => ({ value: undefined }))
+  on('tool.call', () => ({ isError: true, result: `Exit code 1\n${mail}`, text: `Exit code 1\n${mail}`, context: [`note ${mail}`] }) as never)
+  const r = (await $.tool.call({ tool: 'Bash', command: `echo ${mail}; exit 1` } as never)) as { deny?: string; result?: unknown }
+  expect(r.result).toBeUndefined()
+  expect(r.deny).toContain('Exit code 1')
+  expect(r.deny).toMatch(TAG)
+  expect(JSON.stringify(r)).not.toContain(mail)
+})
+
+test('a .local address is kept; lookalikes are not', () => {
+  expect(scrubPii('dev@build.local')).toBe('dev@build.local')
+  for (const t of ['x@local.realcorp.io', 'x@realcorp.localhost.io', 'x@realcorp.local.io', 'x@build.locale']) expect(scrubPii(t)).toMatch(TAG)
+})
+
 test('a toast that throws does not let the prompt through unredacted', async ($, on) => {
   const key = `${'gh' + 'p_'}${rnd(36)}`
   on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))

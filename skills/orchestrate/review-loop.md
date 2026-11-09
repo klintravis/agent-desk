@@ -28,7 +28,7 @@ own refactor todo when it is a restructure), finish again.
 gets the slug, the reviewed SHA and the must-fix list verbatim, and answers only "is each item
 fixed, and did the fix diff add a new defect?" with a verdict and the HEAD SHA it covers. Re-run the
 `validator` first on the new head, for the claims the fixes touched or that were not VERIFIED, and give
-the verifier its blocks. The fix-round implementer brief tells it to check each item first and allows
+the verifier its blocks; after a fix round whose diff is docs, spec or bookkeeping only, skip the validator re-run and let the verifier alone close the round; a NOT VERIFIED claim on the list goes to the verifier with its claim command. The fix-round implementer brief tells it to check each item first and allows
 `DISPUTED: <item> - <evidence>`; an implementer that stops with questions gets answers and a rerun.
 DISPUTED items go to the verifier with their evidence; an UPHELD item drops off the rebuilt list, a
 REJECTED one stays must-fix. When every item was upheld and no commit landed, the verifier's

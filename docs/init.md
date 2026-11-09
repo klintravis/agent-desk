@@ -61,7 +61,9 @@ What `desk init` does:
 - **Role servers** (only when `roles` is set in `desk.config.json`): the desk folder's `.mcp.json`
   (`mcpServers`, claude harness) and `.vscode/mcp.json` (`servers`, copilot harness; entries get
   `"type": "stdio"` and `${VAR}` becomes `${env:VAR}`). `desk sync` owns the keys `tracker`, `wiki` and
-  `comms`: it sets the configured ones and deletes the others; every other server and key stays. No
+  `comms`: it sets the configured ones and deletes the others; every other server and key stays. A pinned
+  kit without `addons/comms/mcp/server.mjs` (the published kit has no add-ons) gets no `comms` server:
+  sync removes one it wrote before and warns once. No
   file is created when no role is configured, one that did not change is not rewritten, and one that is
   not plain JSON is warned about and left alone (exit code unchanged). The settings files also list each
   role's read tools in `permissions.allow` and its write tools in `permissions.ask` only, and, with

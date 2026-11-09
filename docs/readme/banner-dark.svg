@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-labelledby="t">
+  <title id="t">agent-desk: one desk for parallel coding-agent sessions</title>
+  <rect width="1280" height="320" fill="#14161a"/>
+  <text x="80" y="165" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="84" font-weight="700" letter-spacing="-2" fill="#ecebe6">agent-desk</text>
+  <text x="84" y="220" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="26" fill="#a7a49b">One desk for parallel coding-agent sessions.</text>
+  <g fill="none" stroke="#a7a49b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.6">
+    <path d="M800 90 H900 C960 90 960 160 1020 160"/>
+    <path d="M800 135 H900 C960 135 960 160 1020 160"/>
+    <path d="M800 185 H900 C960 185 960 160 1020 160"/>
+    <path d="M800 230 H900 C960 230 960 160 1020 160"/>
+  </g>
+  <path d="M1020 160 H1170" fill="none" stroke="#5eead4" stroke-width="5" stroke-linecap="round"/>
+  <g fill="#14161a" stroke="#a7a49b" stroke-width="3">
+    <circle cx="800" cy="90" r="7"/>
+    <circle cx="800" cy="135" r="7"/>
+    <circle cx="800" cy="185" r="7"/>
+    <circle cx="800" cy="230" r="7"/>
+  </g>
+  <circle cx="1170" cy="160" r="11" fill="#5eead4"/>
+</svg>

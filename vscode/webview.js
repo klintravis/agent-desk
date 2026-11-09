@@ -148,18 +148,53 @@ function mount(root, api) {
       for (const r of rows) box.append(branchRow(r));
     }
     if (!n) box.append(none());
-    const tm = model.teammates;
-    if (tm) {
-      const rows = rowsOf(tm.rows);
-      if (!rows.length) box.append(el('div', 'note', 'Teammate PRs: none'));
-      else {
-        box.append(el('div', 'group', `Teammate PRs ${rows.length + (tm.more || 0)}`));
-        for (const t of rows) box.append(el('div', `note${tone(t.tone)}`, t.text));
-        const m = more(tm.more);
-        if (m) box.append(m);
-      }
-    }
     return [n, box];
+  }
+
+  function teammates() {
+    const tm = model.teammates;
+    const box = el('div', 'teammates');
+    const rows = rowsOf(tm.rows);
+    for (const t of rows) box.append(el('div', `note${tone(t.tone)}`, t.text));
+    const m = more(tm.more);
+    if (m) box.append(m);
+    if (!rows.length) box.append(none());
+    return [rows.length + (tm.more || 0), box];
+  }
+
+  // A table with real semantics: one header row, then rows of one cell per column. Each cell carries its column name in
+  // data-label, which the narrow layout shows (webview.css). A cell is a string or an array of elements.
+  function grid(cols) {
+    const table = el('table', 'grid'), thead = el('thead'), head = el('tr'), body = el('tbody');
+    for (const c of cols) {
+      const th = el('th', '', c);
+      th.setAttribute('scope', 'col');
+      head.append(th);
+    }
+    thead.append(head);
+    table.append(thead, body);
+    const cell = (tr, i, c) => {
+      const td = el('td');
+      td.setAttribute('data-label', cols[i]);
+      if (typeof c === 'string') td.textContent = c; else td.append(...c);
+      tr.append(td);
+    };
+    return {
+      table,
+      row(cells, cls) {
+        const tr = el('tr', cls);
+        cells.forEach((c, i) => cell(tr, i, c));
+        body.append(tr);
+      },
+      // A group header or a "+N more" line spanning every column.
+      span(text, cls) {
+        const tr = el('tr', cls), c = el(cls === 'group' ? 'th' : 'td', '', text);
+        if (cls === 'group') c.setAttribute('scope', 'rowgroup');
+        c.setAttribute('colspan', String(cols.length));
+        tr.append(c);
+        body.append(tr);
+      },
+    };
   }
 
   function sessions() {
@@ -169,38 +204,26 @@ function mount(root, api) {
       return [null, box];
     }
     const rows = rowsOf(model.sessions.rows);
-    for (const s of rows) {
-      const head = el('div', 'head');
-      const n = s.agents ?? 0;
-      head.append(el('span', 'title', s.title ?? s.id ?? ''), el('span', 'who', `${n} ${n === 1 ? 'agent' : 'agents'}`));
-      const r = el('div', 'row');
-      r.append(head);
-      box.append(r);
-    }
+    if (rows.length) {
+      const g = grid(['Session', 'Agents']);
+      for (const s of rows) g.row([s.title ?? s.id ?? '', `${s.agents ?? 0}`]);
+      box.append(g.table);
+    } else box.append(none());
     const m = more(model.sessions?.more);
     if (m) box.append(m);
-    if (!rows.length) box.append(none());
     return [rows.length + (model.sessions?.more || 0), box];
   }
 
   const short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
 
-  function agentItem(n) {
-    const li = el('li', 'agent');
-    const head = el('div', 'head');
+  // Depth-first rows; the depth indents the row (a class on the tr, since the CSP forbids inline styles; capped at 4).
+  function agentRows(g, n, depth) {
     const kind = n.model ? `${n.model}${n.effort ? `/${n.effort}` : ''}` : '';
-    head.append(el('span', 'title', [n.type, kind].filter(Boolean).join(' · ')));
-    if (n.state) head.append(pill({ tone: n.state === 'running' ? 'info' : 'mute', text: n.state }));
+    const first = [el('span', 'title', [n.type, kind].filter(Boolean).join(' · '))];
+    if (n.about) first.push(el('div', 'note', n.about));
     const t = n.tokens ?? {};
-    li.append(head, el('div', 'note', `fresh ${short(t.fresh)} · cached ${short(t.cached)} · out ${short(t.out)}`));
-    if (n.about) li.append(el('div', 'note', n.about));
-    const kids = rowsOf(n.children);
-    if (kids.length) {
-      const ul = el('ul', 'tree');
-      for (const k of kids) ul.append(agentItem(k));
-      li.append(ul);
-    }
-    return li;
+    g.row([first, n.state ? [pill({ tone: n.state === 'running' ? 'info' : 'mute', text: n.state })] : '', short(t.fresh), short(t.cached), short(t.out)], `agent depth-${Math.min(depth, 4)}`);
+    for (const k of rowsOf(n.children)) agentRows(g, k, depth + 1);
   }
   const running = (n) => (n.state === 'running' ? 1 : 0) + rowsOf(n.children).reduce((a, k) => a + running(k), 0);
 
@@ -216,42 +239,45 @@ function mount(root, api) {
     }
     const list = rowsOf(agents).filter((s) => s.root);
     let n = 0;
-    for (const s of list) {
-      n += running(s.root);
-      const ul = el('ul', 'tree');
-      ul.append(agentItem(s.root));
-      box.append(el('div', 'group', s.title || s.session || ''), ul);
-    }
-    if (!list.length) box.append(none());
+    if (list.length) {
+      const g = grid(['Agent', 'State', 'Fresh', 'Cached', 'Out']);
+      for (const s of list) {
+        n += running(s.root);
+        g.span(s.title || s.session || '', 'group');
+        agentRows(g, s.root, 0);
+      }
+      box.append(g.table);
+    } else box.append(none());
     return [n, box];
   }
 
   function todos() {
     const groups = rowsOf(model.todoGroups);
     const box = el('div', 'todos');
-    for (const g of groups) {
-      const rows = rowsOf(g.rows);
-      box.append(el('div', 'group', g.area ?? ''));
-      for (const t of rows) {
-        const r = el('div', 'row');
-        const head = el('div', 'head');
-        head.append(el('span', 'title', `${t.id ?? ''} ${t.about ?? ''}`));
-        if (t.label) head.append(el('span', 'who', t.label));
-        r.append(head);
-        stateNext(r, t);
-        box.append(r);
+    if (groups.length) {
+      const g = grid(['Todo', 'Title', 'Who']);
+      for (const grp of groups) {
+        g.span(grp.area ?? '', 'group');
+        for (const t of rowsOf(grp.rows)) {
+          const title = el('div', 'title', t.about ?? '');
+          stateNext(title, t);
+          g.row([t.id ?? '', [title], t.label ?? '']);
+        }
+        if (grp.more > 0) g.span(`+${grp.more} more`, 'note');
       }
-      const m = more(g.more);
-      if (m) box.append(m);
-    }
-    if (!groups.length) box.append(none('No open todos'));
+      box.append(g.table);
+    } else box.append(none('No open todos'));
     return [model.todoCount ?? '?', box];
   }
 
   function meters() {
     const m = model.meters ?? {};
     const box = el('div', 'meters');
-    if (m.tokens) box.append(el('div', 'note', m.tokens));
+    if (m.counts) {
+      const g = grid(['Fresh', 'Cached', 'Out', 'Calls']);
+      g.row([short(m.counts.fresh), short(m.counts.cached), short(m.counts.out), String(m.counts.calls)]);
+      box.append(g.table);
+    } else if (m.tokens) box.append(el('div', 'note', m.tokens));
     if (m.overlaps === null) box.append(el('div', 'note', 'Overlaps: unavailable'));
     else for (const o of rowsOf(m.overlaps)) box.append(el('div', 'note', `${o.file} · ${o.n} branches`));
     for (const l of rowsOf(m.roots)) box.append(el('div', 'note', l));
@@ -277,7 +303,7 @@ function mount(root, api) {
     });
     return d;
   }
-  const ORDER = ['decisions', 'branches', 'sessions', 'agents', 'todos', 'tokens'];
+  const ORDER = ['decisions', 'branches', 'teammates', 'sessions', 'agents', 'todos', 'tokens'];
 
   // The attention line is one live region that stays in the page and changes in place, so a screen reader hears it change.
   const top = el('div'), live = el('div', 'attention'), rest = el('div');
@@ -333,6 +359,7 @@ function mount(root, api) {
     rest.append(
       section('decisions', 'Decisions', decisions),
       section('branches', 'Branches', branches),
+      ...(model.teammates ? [section('teammates', 'Teammate PRs', teammates)] : []),
       section('sessions', 'Sessions', sessions),
       agentsSlot,
       section('todos', 'Todos', todos),

@@ -6,7 +6,7 @@
 
 Each user can tune model, effort and cache for themselves in `~/.agent-desk/settings.json`, without changing a file the
 team shares. The kit reads this file and never writes it, and nothing from it reaches a committed file. It is for
-choices, not secrets: `tasks`, `cache`, `leads` and `$schema` are the only keys read, and anything else warns by name and is
+choices, not secrets: `tasks`, `cache`, `leads`, `mergeWip` and `$schema` are the only keys read, and anything else warns by name and is
 ignored. A malformed file warns and is ignored. It never breaks a command. The shape is in
 `schemas/user-settings.schema.json`.
 
@@ -45,6 +45,11 @@ wins: the kit, top-level `leads` in `desk.config.json`, then your file. Each lea
 the one local runner, so raise it only for a machine that keeps up. A value that is not an integer of at least 1 warns
 by key and is ignored. `desk settings` shows it and its source; the `orchestrate` skill reads it.
 
+**Merge backlog.** `mergeWip` is how many branches with a `MERGE @` verdict may wait before `desk wt new` refuses to start
+more work: an integer of at least 1, default 3. Last wins: the kit, top-level `mergeWip` in `desk.config.json`, then your
+file. A repo with `merge: "review"` does not count. Run `desk wt merge --ready` to clear the backlog, or pass `--force` to
+`wt new`. A bad value warns by key and is ignored. `desk settings` shows it and its source.
+
 **Cache.** Claude Code ranks a desk's committed `.claude/settings.json` above `~/.claude/settings.json`, so a value in your
 own Claude settings is shadowed in a desk that sets the key. `desk sync` and `desk wt new` write `cache` into
 `.claude/settings.local.json` instead, and only where git confirms that file is ignored; anywhere else they skip it and
@@ -69,7 +74,8 @@ warn. Removing a value removes the key at the next full `desk sync`. A key writt
 | `CLAUDE_CODE_SESSION_ID` | read by `desk` (board identity, `desk tokens --session self`) | Session identity: its first 8 characters, else `owner`. Subagents share their parent's. |
 | `CLAUDE_PROJECT_DIR` | read by `scripts/subagent-context.mjs` | The root whose settings Claude loaded (else the payload's `cwd`). A hook installed for one checkout answers only when the session is inside it. |
 | `CLAUDE_CONFIG_DIR` | read by `scripts/subagent-context.mjs` | Claude's config folder (else `~/.claude`); its `plugins/installed_plugins.json` locates other plugins' agent files for the `desk-read-only` flag (see [the kit](kit.md#read-only-plugin-agents)). |
-| `DESK_CHECK_TIMEOUT` | read by `desk check` | Seconds each check step may run before it fails (default 900). A step past the limit fails naming the step and this variable. Invalid or non-positive values mean 900. |
+| `DESK_CHECK_TIMEOUT` | read by `desk check` and `desk wt finish` | Seconds each check step may run before it fails (default 900). `wt finish` limits its repo check and `prePush` the same way, but its default is the desk.config.json `checkTimeout`, else 3600. A step past the limit fails naming the step and this variable. Invalid or non-positive values fall back to the default. |
+| `DESK_CHECK_SLOTS_DIR` | read by `desk wt finish`; set by the tests | The folder of the machine-wide check slots (`checkSlots`), instead of `agent-desk-check-slots` under the system temp folder. Only processes that share the folder share the slots. |
 | `AGENT_DESK_COLD_GUARD` | read by the mod | `refuse` drops the first send to a cold cache; anything else only warns. |
 | `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` | read by Claude Code | `1` turns on the mod's function hooks. |
 | `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT` | removed by `desk stream` | Stripped from the stream child's environment, with `CLAUDE_CODE_SESSION_ID`. |

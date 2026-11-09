@@ -71,7 +71,7 @@ function isPrivateV4(ip: string): boolean {
 
 // Addresses that only stand in for a real one (forms, docs, fixtures, noreply): hiding them is noise.
 const EXAMPLE_DOMAIN =
-  /@(?:example\.(?:com|org|net)|examples?\.[a-z]+|test|invalid|localhost|acme\.com|(?:your)?domain\.com|company\.com|email\.com|mail\.com|foo\.com|bar\.com|sample\.com|placeholder\.[a-z]+)$/i
+  /@(?:example\.(?:com|org|net)|examples?\.[a-z]+|test|invalid|localhost|(?:[a-z0-9-]+\.)+local|acme\.com|(?:your)?domain\.com|company\.com|email\.com|mail\.com|foo\.com|bar\.com|sample\.com|placeholder\.[a-z]+)$/i
 // The bare word (up to 4 digits after it), never a longer name that merely starts with one: john.smith@ is a person.
 const EXAMPLE_LOCAL = /^(?:(?:you|your|user|username|name|email|someone|test|example|placeholder|jane|john|alice|bob|teammate|colleague|member|admin)[0-9]{0,4}|first\.last)@/i
 
@@ -151,7 +151,9 @@ export function registerRedact(on: On) {
     // limit: `context` (notes a settings hook attached) goes back as it came. The engine refuses a hook
     // whose answer rewrites or drops an entry below it ("may not leave an entry out"), and then skips the
     // whole hook, so scrubbing it here would let the raw result through.
-    if (r.isError) return { isError: true as const, result, text, context: r.context }
+    // shortcut: an errored result goes back as a deny (the model reads the text as the error), so `context` is
+    // dropped; the tool's output schema rejects a string where it wants an object. Upgrade if context must survive errors.
+    if (r.isError) return { deny: text ?? (typeof result === 'string' ? result : JSON.stringify(result)) }
     return { result, context: r.context }
   })
   // The blocks on the first message (CLAUDE.md and the like): secrets only, since the email there is

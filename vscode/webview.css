@@ -63,10 +63,33 @@ body {
 .dot, .slug[class*="t-"] { color: var(--tone); }
 .who, .tail, .note, .why, .context, .empty, .asof { color: var(--vscode-descriptionForeground); }
 .note, .todo { padding-left: 12px; }
-.tree { list-style: none; margin: 0; padding-left: 12px; }
-.tree .tree { border-left: 1px solid var(--vscode-panel-border); }
-.agent { padding: 2px 0; overflow-wrap: anywhere; }
-.agent > .head > .title { font-weight: 600; }
+.section { container-type: inline-size; }
+.grid { width: 100%; border-collapse: collapse; table-layout: auto; font-variant-numeric: tabular-nums; }
+.grid th, .grid td { padding: 3px 8px 3px 0; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+.grid .title, .grid tr.note td { overflow-wrap: anywhere; }
+.grid thead th { color: var(--vscode-descriptionForeground); font-weight: 600; border-bottom: 1px solid var(--vscode-panel-border); }
+.grid tbody tr + tr td { border-top: 1px solid var(--vscode-panel-border); }
+.grid tr.group th, .grid tr.note td { padding-top: 6px; font-weight: normal; }
+.grid tr.group th { color: var(--vscode-descriptionForeground); font-size: 0.92em; text-transform: uppercase; letter-spacing: 0.04em; }
+.grid tr.note td { color: var(--vscode-descriptionForeground); }
+.grid tr.depth-1 { --d: 12px; }
+.grid tr.depth-2 { --d: 24px; }
+.grid tr.depth-3 { --d: 36px; }
+.grid tr.depth-4 { --d: 48px; }
+.grid td:first-child { padding-left: var(--d, 0); }
+.agent td:first-child .title { font-weight: 600; }
+.grid .title { color: var(--vscode-foreground); }
+.grid .note { padding-left: 0; }
+/* Narrower than the columns need: each row stacks, each cell led by its column name; the header row stays for screen readers only. */
+@container (max-width: 28em) {
+  .grid, .grid tbody, .grid tr, .grid td, .grid th { display: block; }
+  .grid thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .grid tbody tr + tr { border-top: 1px solid var(--vscode-panel-border); }
+  .grid tbody tr + tr td { border-top: none; }
+  .grid td, .grid tr.note td { padding: 1px 0 1px var(--d, 0); }
+  .grid td:empty { display: none; }
+  .grid td[data-label]::before { content: attr(data-label) ": "; color: var(--vscode-descriptionForeground); }
+}
 .context { margin: 2px 0 4px; white-space: pre-wrap; }
 .option { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 3px 0; }
 .other { display: flex; gap: 6px; margin-top: 4px; }

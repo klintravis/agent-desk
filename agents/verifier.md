@@ -20,7 +20,8 @@ the end only. This is not a full review: don't re-judge the whole branch.
    structure findings only, never to a validator claim.
 3. Read the fix diff for new defects it introduces (logic, safety, a doc that no longer matches).
    Only defects in or caused by the fix diff count.
-4. Run the repo's check command only if CI for HEAD is not green: `gh run list -R <owner/name> --commit <HEAD sha> --json status,conclusion` must show
+4. Run the repo's check command only if CI for HEAD is not green and the board has no `check <sha7>` line for HEAD
+   (`wt finish` runs it while you verify). Green: `gh run list -R <owner/name> --commit <HEAD sha> --json status,conclusion` must show
    every run completed with `success` or `skipped` (no run yet, or one still running, is not green; the branch's
    newest run may be an older commit). `<owner/name>` comes from your brief, else from the repo's `gh` key in the
    desk's `desk.config.json`; a checkout can have several remotes.

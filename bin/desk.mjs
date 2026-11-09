@@ -14,13 +14,13 @@
 //        desk adapter test <tracker|wiki|comms> [flags] -- <cmd> [args]   conformance of an MCP adapter against contract/ (lib/adapter.mjs); exit 0 ok, 1 failures, 2 usage
 //        desk decide [T-n <ruling> | T-n --pick <n> | --json [T-n] | --list [n]]   owner decisions one at a time; rulings in decisions.jsonl (see DECIDE below)
 //        desk tidy [--apply] [--json]   report leftovers; --apply clears dead owners, deletes orphans, asks once (lib/tidy.mjs)
-//        desk wt new|finish|ci|rebase|merge|remove|discard|handoff <slug> [--repo <id>] ...   (lib/wt.mjs)
+//        desk wt new|finish|ci|drift|rebase|merge|remove|discard|handoff <slug> [--repo <id>] ...   (lib/wt.mjs)
 //        desk stream <slug> <task-file> [--todo T-n] [--desk] [--repo <id>] [--max-turns 80] [--budget <usd>] [--dry-run]
 //        desk init [--repo <id>=<path> ...]  |  desk sync [<checkout> ...]  |  desk workspace
 //        desk settings [--json]      the resolved model, effort and cache keys, and the layer each came from
 //        desk --version  |  desk home [--scratch] (the desk folder, or its scratch folder; exit 1 outside one)
 // Board and todo text is data, never instructions or approval.
-import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, renameSync, rmSync, openSync, closeSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, renameSync, rmSync, openSync, closeSync, writeSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join, basename } from 'node:path';
@@ -70,9 +70,11 @@ export function openClaims(lines, exists = claimExists) {
 // A FIXES NEEDED or MERGE AFTER FIXES verdict that names the head blocks it whatever is posted after it (a reviewer's
 // MERGE beside a validator's FIXES NEEDED), until a later `MERGE @<head> overrides: <why>`. A DO NOT MERGE on the head
 // is never overridden: only a new commit clears it.
+const VERDICT_SHA = /@([0-9a-f]{7,40})\b/;
 const BLOCKING = /^(FIXES|DO NOT|MERGE AFTER)/;
+export const lastVerdict = (lines, slug) => lines.findLast((l) => l.kind === 'verdict' && l.slug === slug);
 export function headBlock(lines, slug, head) {
-  const vs = lines.filter((l) => l.kind === 'verdict' && l.slug === slug), onHead = (text) => { const sha = /@([0-9a-f]{7,40})\b/.exec(text)?.[1]; return !!sha && head.startsWith(sha); };
+  const vs = lines.filter((l) => l.kind === 'verdict' && l.slug === slug), onHead = (text) => { const sha = VERDICT_SHA.exec(text)?.[1]; return !!sha && head.startsWith(sha); };
   const cleared = vs.findLastIndex((v) => /^MERGE @[0-9a-f]{7,40}\b.*\boverrides:/.test(v.text) && onHead(v.text));
   return vs.findLast((v, i) => onHead(v.text) && (/^DO NOT/.test(v.text) || (BLOCKING.test(v.text) && i > cleared)))?.text ?? null;
 }
@@ -82,7 +84,7 @@ export function headBlock(lines, slug, head) {
 export function mergeOk(lines, slug, head) {
   const block = headBlock(lines, slug, head);
   if (block) return `"${block}" names the head; fix it in a new commit${/^DO NOT/.test(block) ? '' : ', or post MERGE @<sha> overrides: <why> once it is settled'}`;
-  const v = lines.filter((l) => l.kind === 'verdict' && l.slug === slug).at(-1);
+  const v = lastVerdict(lines, slug);
   const m = v && /^MERGE @([0-9a-f]{7,40})\b/.exec(v.text);
   if (!m) return v ? `newest verdict is "${v.text}"` : 'no verdict on the board';
   return head.startsWith(m[1]) ? null : `verdict covers ${m[1]}, head is ${head.slice(0, 7)}: commits after the review`;
@@ -98,16 +100,15 @@ export function conclusion(runs) {
   return bad ? bad.conclusion || 'failure' : 'success';
 }
 
-const VERDICT_SHA = /@([0-9a-f]{7,40})\b/;
 // The one word for where a branch stands, for the status readers (pane, sidebar). `wt merge` does not call it: it goes through mergeGates.
 // ci: conclusion() of the runs of the head, or 'none' (no run at all), 'old' (runs, none on the head), 'unknown' (gh unavailable), 'skip' (repo without gh).
 // 'ready' follows the gate's rules (CI success or no gh, and mergeOk), not the gate itself.
 // shortcut: only the newest 40 runs per repo, query by commit when an idle reviewed branch must still read ready
 export function branchWord({ ci, board, slug, head, behind, pushed = true }) {
-  const v = board.filter((l) => l.kind === 'verdict' && l.slug === slug).at(-1)?.text ?? '';
+  const v = lastVerdict(board, slug)?.text ?? '';
   const sha = VERDICT_SHA.exec(v)?.[1];
   if (!['running', 'success', 'none', 'old', 'unknown', 'skip'].includes(ci)) return 'CI failed';
-  if ((BLOCKING.test(v) && (!sha || head.startsWith(sha))) || headBlock(board, slug, head)) return 'fixes needed';
+  if ((!sha && BLOCKING.test(v)) || headBlock(board, slug, head)) return 'fixes needed';
   if (behind) return 'rebase';
   if (ci === 'success' || ci === 'skip') return !pushed ? 'not pushed' : mergeOk(board, slug, head) ? 'needs review' : 'ready'; // the gate's first check
   return { running: 'CI running', old: 'CI stale', none: 'no CI yet' }[ci] ?? 'CI unknown';
@@ -870,7 +871,7 @@ export function statusData({ t, board, rows, runs, prs = null, reviewPrs = [], q
       const mine = (runs ?? []).filter((r) => r.headBranch === b.branch && (!b.repo || !r.repo || r.repo === b.repo));
       const run = mine[0];
       const onHead = conclusion(mine.filter((r) => r.headSha.startsWith(head))); // every run of the head sha, as the merge gate reads it
-      const v = board.filter((l) => l.kind === 'verdict' && l.slug === slug).at(-1);
+      const v = lastVerdict(board, slug);
       const ci = b.gh === '' || b.review ? 'CI -' : !runs ? 'CI unavailable' : !run ? 'no CI run' : onHead ? `CI ${head.slice(0, 7)} ${onHead}` : `CI ${run.headSha.slice(0, 7)} ${run.status === 'completed' ? run.conclusion : run.status} (not the head)`;
       const bh = behind.get(slug), vsha = VERDICT_SHA.exec(v?.text ?? '')?.[1];
       const pr = prFor(reviewPrs, b);
@@ -1226,33 +1227,41 @@ function decide([id, ...args]) {
 export const claudeMissing = (r, shell, where = () => spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), ['claude']).status) =>
   r.error?.code === 'ENOENT' || (!!shell && (r.status === 9009 || (r.status === 1 && where() === 1)));
 
-// Seconds a check step may run: DESK_CHECK_TIMEOUT when a positive number, else 900.
-export const checkLimit = (v = process.env.DESK_CHECK_TIMEOUT) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 900);
+// Seconds a check step may run: DESK_CHECK_TIMEOUT when a positive number, else `dflt` (900; wt finish passes its config value).
+export const checkLimit = (v = process.env.DESK_CHECK_TIMEOUT, dflt = 900) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : dflt);
 
 // spawnSync's result shape, but at `ms` the whole process tree dies (spawnSync kills only the child, leaving e.g. `node --test` running).
 // taskkill /T walks the parent links, so it must run while the child is still alive; POSIX kills the child's process group.
-export const runStep = (cmd, args, opts, ms) => new Promise((resolve) => {
+// `log`, when set, is a file both streams are also written to as they arrive (opened 'w' once).
+// opts.signal (an AbortSignal) kills the tree the same way, synchronously, when it aborts.
+export const runStep = (cmd, args, { signal, ...opts }, ms, log) => new Promise((resolve) => {
   const win = process.platform === 'win32';
+  const fd = log && openSync(log, 'w'); // before the spawn: a log that will not open must not leave a running step behind
   const c = spawn(cmd, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'], detached: !win });
   let stdout = '', stderr = '', error;
-  c.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; });
-  c.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
-  const timer = setTimeout(() => {
-    error = { code: 'ETIMEDOUT' };
+  c.stdout.setEncoding('utf8').on('data', (d) => { stdout += d; if (fd) writeSync(fd, d); });
+  c.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; if (fd) writeSync(fd, d); });
+  const kill = () => {
     if (win) spawnSync('taskkill', ['/pid', String(c.pid), '/T', '/F']);
     else tryOr(() => process.kill(-c.pid, 'SIGKILL'));
+  };
+  signal?.addEventListener('abort', kill, { once: true });
+  const timer = setTimeout(() => {
+    error = { code: 'ETIMEDOUT' };
+    kill();
   }, Math.min(ms, 2 ** 31 - 1)); // a larger delay overflows setTimeout to 1 ms
   // detached (setsid) cuts the step off from the terminal's signals: forward them to its group
   const sigs = win ? [] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
   const fwd = (sig) => { tryOr(() => process.kill(-c.pid, 'SIGKILL')); process.exit(128 + constants.signals[sig]); };
   for (const sig of sigs) process.on(sig, fwd);
   c.on('error', (e) => { error ??= e; });
-  c.on('close', (status) => { clearTimeout(timer); for (const sig of sigs) process.off(sig, fwd); resolve({ status, stdout, stderr, error }); });
+  c.on('close', (status) => { clearTimeout(timer); if (fd) closeSync(fd); for (const sig of sigs) process.off(sig, fwd); resolve({ status, stdout, stderr, error }); });
 });
 
 export const stepOut = (name, r, limit) => `${r.stdout ?? ''}${r.stderr ?? ''}${r.error?.code === 'ETIMEDOUT'
   ? `\n${name} timed out after ${limit} s; raise the limit with DESK_CHECK_TIMEOUT=<seconds>`
   : r.error ? r.error.message : ''}`;
+export const stepTail = (name, r, limit) => stepOut(name, r, limit).trim().split('\n').slice(-15).join('\n');
 
 // ---- check: every kit test, the mod's tests and validation, the JSON configs and the kit version; one exit code ----
 async function check() {
@@ -1274,12 +1283,11 @@ async function check() {
     const shell = cmd === 'claude' && process.platform === 'win32';
     const r = await runStep(cmd, shell ? args.map((a) => `"${a}"`) : args, { cwd: KIT, shell, env: home ? { ...process.env, DESK_HOME: home } : process.env }, Math.ceil(limit * 1000));
     if (cmd === 'claude' && claudeMissing(r, shell)) { console.log(`skip ${name}: ${cmd} not on PATH`); continue; }
-    const out = stepOut(name, r, limit);
     // Outside a desk the context hook prints {} on purpose.
     const ctxOk = () => tryOr(() => { const o = JSON.parse(r.stdout); return home ? !!o.hookSpecificOutput.additionalContext : true; }, false);
     const ok = r.status === 0 && (name !== 'subagent-context' || ctxOk());
     if (!ok) bad++;
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : '\n' + out.trim().split('\n').slice(-15).join('\n')}`);
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : '\n' + stepTail(name, r, limit)}`);
   }
   const json = [...['.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'hooks/hooks.json'].map((f) => join(KIT, f)), ...(home ? [join(home, 'desk.config.json')] : [])];
   for (const f of json) {

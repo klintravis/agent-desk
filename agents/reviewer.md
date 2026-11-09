@@ -31,7 +31,8 @@ and the one verdict post at the end only.
    re-read the code of each must-level finding.
 6. Docs: a changed command, option, config field or install step without matching docs is a
    finding; so is a doc that no longer matches the code.
-7. Run the repo's check only if CI for HEAD is not green (`gh run list -R <owner/name> -b <branch> -L 1`); report
+7. Run the repo's check only if CI for HEAD is not green (`gh run list -R <owner/name> -b <branch> -L 1`) and the board has no
+   `check <sha7>` line for HEAD (`wt finish` runs it while you review); report
    the CI or check result. If the branch has an open PR, read its review threads only now,
    after your own pass, and fold in any valid finding you missed, saying where it came from.
 

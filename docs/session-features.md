@@ -10,7 +10,7 @@ key's name), email addresses and public IP addresses are swapped for a stable pl
 blocks of the first message. Object keys in a tool's data count as well as values. The same value always gets the same placeholder, and a placeholder in a
 tool call's input is swapped back for the real value, so `curl -H "Authorization: <placeholder>"`
 still sends the key. The values live in the session's memory only. A key's name may carry a suffix such as `_BASE`, `_PROD` or `_V2` (also after `.` or `-`), and `Authorization: token <value>` counts as a name. A password may hold `#`, `$`, `!` or `@`, a bearer token `.` or `~`, a connection-string password `@`, and a hex token in a URL's username slot is hidden as well. So is a value beside `DB_PASS=` or `--pass=`, a key-shaped one beside `PASS=`, one after `--password` and a space, and every password of a multi-host URL, with the limits in the [release notes](https://github.com/klintravis/agent-desk/releases). A connection-string password that is already one placeholder stays as it is, so quoting a masked URL is not refused. Git SHAs, checksums, file paths,
-names in code, Stripe and YouTube public ids (SHAs and ids unless a key's name sits beside them, code names unless `password`, `passwd` or `pwd` does), example and noreply addresses, private,
+names in code, Stripe and YouTube public ids (SHAs and ids unless a key's name sits beside them, code names unless `password`, `passwd` or `pwd` does), example, noreply and `.local` addresses, private,
 loopback and documentation IP ranges, and a connection-string password that is one template
 placeholder holding a bare name or dotted path and no default value (`${pass}`, `{{db.pass}}`) are kept; `<password>` is hidden like any password. A private key counts in PEM or PGP form. With no end marker it is hidden from its opening marker to the end of the text, so a file or tool result that merely quotes an opening marker loses what follows it; text before the marker is kept. A toast or a notice under the tool says how many
 values were hidden; context blocks (CLAUDE.md and the like) are cut with no notice. There are no options; the defaults are secret-redactor's.
@@ -20,7 +20,7 @@ not swapped back in the input of `Agent`, `SendMessage`, `SubagentHandback` (a s
 and `AskUserQuestion`, which carry your words to another model, nor of `WebSearch` and `WebFetch`, whose queries and URLs leave the machine: a URL
 holding a public IP, an address or a long mixed-case id reaches `WebFetch` as a placeholder and fails,
 so give such a fetch to a command instead. Redaction fails open: on an internal error the text goes through unchanged rather
-than blocking a send. Notes a settings hook attaches to a tool result (its `context`) are not scrubbed.
+than blocking a send. Notes a settings hook attaches to a tool result (its `context`) are not scrubbed, and are dropped when an errored result had a value hidden.
 
 ## Session meters
 

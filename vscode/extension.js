@@ -23,8 +23,10 @@ function activate(context) {
   // `latest` keeps the desk its status came from: a card's ruling must not land on the desk of a later folder change.
   let desk = null, latest = null, failure = null, watcher = null, settling, lastPlain = 0;
   let view = null, held = [], sectionOnLoad = null;
+  let panel = null, panelHeld = []; // the editor tab: the same page, the same posts, one at most
   let agentWatchers = [], watchedDirs = '', agentTimer;
-  const post = (msg) => void view?.webview.postMessage(msg);
+  const post = (msg) => { for (const t of [view, panel]) void t?.webview.postMessage(msg); };
+  const anyVisible = () => !!(view?.visible || panel?.visible);
   // The item shows before the view is ever opened (a webview view's badge cannot); it is hidden until a status of a desk arrives.
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
   bar.command = 'agentDesk.desk.focus';
@@ -64,7 +66,7 @@ function activate(context) {
 
   // The agent graph: one `desk tokens 1 --json` run, visible view only, one at a time (a request meanwhile makes one more run).
   const refreshAgents = singleFlight(async () => {
-    if (!desk || !view?.visible) return;
+    if (!desk || !anyVisible()) return;
     const home = desk;
     try {
       await graphLoaded;
@@ -142,21 +144,39 @@ function activate(context) {
   }
 
   // VS Code resolves the view again after it was disposed while hidden: each time a fresh page, nonce and listeners.
+  // The view and the editor tab share this setup: options, a fresh nonce, the one message handler.
+  const webviewOptions = () => ({ enableScripts: true, enableCommandUris: false, localResourceRoots: [context.extensionUri] });
+  function setUpPage(w) {
+    const uri = (file) => w.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, file));
+    w.options = webviewOptions();
+    w.html = page({ nonce: nonce(), cspSource: w.cspSource, scriptUri: uri('webview.js'), styleUri: uri('webview.css') });
+    return w.onDidReceiveMessage(receive);
+  }
+  const refreshWhenShown = (t) => () => { if (t.visible && Date.now() - lastPlain >= EVERY) void refresh(); };
+
   const provider = {
     resolveWebviewView(v) {
       for (const d of held) d.dispose();
       view = v;
-      const uri = (file) => v.webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, file));
-      v.webview.options = { enableScripts: true, enableCommandUris: false, localResourceRoots: [context.extensionUri] };
-      v.webview.html = page({ nonce: nonce(), cspSource: v.webview.cspSource, scriptUri: uri('webview.js'), styleUri: uri('webview.css') });
       held = [
-        v.webview.onDidReceiveMessage(receive),
-        v.onDidChangeVisibility(() => { if (v.visible && Date.now() - lastPlain >= EVERY) void refresh(); }),
+        setUpPage(v.webview),
+        v.onDidChangeVisibility(refreshWhenShown(v)),
         v.onDidDispose(() => { if (view === v) view = null; }),
       ];
       badge();
     },
   };
+
+  function openInEditor() {
+    if (panel) return panel.reveal();
+    const p = vscode.window.createWebviewPanel('agentDesk.editor', 'Desk', vscode.ViewColumn.Active, webviewOptions());
+    panel = p;
+    panelHeld = [
+      setUpPage(p.webview),
+      p.onDidChangeViewState(refreshWhenShown(p)),
+      p.onDidDispose(() => { for (const d of panelHeld) d.dispose(); panelHeld = []; if (panel === p) panel = null; }),
+    ];
+  }
 
   // One run at a time: a call during a run runs once more after it (the setting or desk may have changed), and the stored records decide what that run does.
   let registering = false, pending = false;
@@ -221,13 +241,14 @@ function activate(context) {
   }
 
   // The minute round keeps gh's answers fresh while someone looks; hidden, it runs the cached status so the status bar stays current.
-  const timer = setInterval(() => void refresh(!view?.visible), EVERY);
+  const timer = setInterval(() => void refresh(!anyVisible()), EVERY);
   context.subscriptions.push(
     bar,
-    { dispose: () => { clearInterval(timer); clearTimeout(settling); watcher?.dispose(); stopAgents(); for (const d of held) d.dispose(); } },
+    { dispose: () => { clearInterval(timer); clearTimeout(settling); watcher?.dispose(); stopAgents(); for (const d of held) d.dispose(); panel?.dispose(); } },
     vscode.window.registerWebviewViewProvider('agentDesk.desk', provider),
     vscode.commands.registerCommand('agentDesk.refresh', () => refresh()),
     vscode.commands.registerCommand('agentDesk.decide', decide),
+    vscode.commands.registerCommand('agentDesk.openInEditor', openInEditor),
     vscode.commands.registerCommand('agentDesk.register', () => register(true)),
     vscode.commands.registerCommand('agentDesk.setup', setup),
     vscode.workspace.onDidChangeWorkspaceFolders(findAndRefresh),

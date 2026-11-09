@@ -97,6 +97,7 @@ export function viewModel(s) {
     todoGroups: [...byArea].map(([area, xs]) => ({ area, rows: xs.slice(0, TODOS).map((x) => ({ ...todoRow(x), label: [x.status !== 'open' && x.status, x.slug ? `wt:${x.slug}` : x.owner].filter(Boolean).join(' · ') })), more: Math.max(0, xs.length - TODOS) })),
     meters: {
       tokens: s.tokens ? `fresh ${count(s.tokens.fresh)} · cached ${count(s.tokens.cached)} · out ${count(s.tokens.out)} · ${s.tokens.calls} calls` : 'unavailable',
+      counts: s.tokens ? { fresh: s.tokens.fresh, cached: s.tokens.cached, out: s.tokens.out, calls: s.tokens.calls } : null,
       overlaps: s.overlaps === null ? null : files,
       roots: s.roots.map((r) => `${r.id} · ${r.merge ? `${r.merge} · ` : ''}${r.kind === 'folder' ? 'folder' : `${r.defaultBranch} @${r.sha?.slice(0, 7) || '?'} · ${r.ci ? `CI ${r.ci}` : 'no CI'}`} · ${r.path}`),
     },

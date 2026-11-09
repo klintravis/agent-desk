@@ -75,11 +75,19 @@ export function bump(version, root = ROOT, date = new Date().toLocaleDateString(
   const lines = [old, ...frags.map((f) => f.line)].filter(Boolean).join('\n');
   const gaps = changelogGaps(`## Unreleased\n${lines}`);
   if (gaps.length) throw new Error(`CHANGELOG.md: ${gaps.join('; ')}`);
+  // An addon's lockfile repeats its version; `npm ci` and the comms manifest test read it. Parsed before any write.
+  const locks = manifests(root).filter((m) => m.startsWith('addons/')).map((f) => join(root, f.replace(/package\.json$/, 'package-lock.json'))).filter(existsSync).map((file) => {
+    const j = JSON.parse(readFileSync(file, 'utf8'));
+    j.version = version;
+    if (j.packages?.['']) j.packages[''].version = version;
+    return [file, j];
+  });
   // The fragments' lines follow the legacy Unreleased lines, all under the new version heading.
   const next = log.replace(/^## Unreleased(?: - [^\r\n]*)?[ \t]*\r?\n[\s\S]*?(?=^## |(?![\s\S]))/m, () => `## Unreleased\n\n## ${version} - ${date}\n\n${lines}\n\n`);
   if (next === log) throw new Error('CHANGELOG.md has no ## Unreleased heading to move');
   writeFileSync(join(root, 'CHANGELOG.md'), next);
   for (const f of manifests(root)) writeFileSync(join(root, f), read(root, f).replace(VERSION, `$1${version}$3`));
+  for (const [file, j] of locks) writeFileSync(file, JSON.stringify(j, null, 2) + '\n');
   // The README's bootstrap installs name the release tag, so a new user does not get the default branch.
   writeFileSync(join(root, 'README.md'), read(root, 'README.md').replace(INSTALL, `$1#v${version}`));
   for (const f of frags) unlinkSync(join(root, f.file));

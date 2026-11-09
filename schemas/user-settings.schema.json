@@ -7,6 +7,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "leads": { "type": "integer" },
+    "mergeWip": { "type": "integer" },
     "tasks": {
       "type": "object",
       "additionalProperties": {

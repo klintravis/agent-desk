@@ -10,8 +10,9 @@ In order: the trunk line (CI of each repo's default branch), the kit version, an
 
 - **Decisions**: each waiting decision with its full context and its options as buttons (the recommended one primary, each with its why). **Other** opens a field for your own words on demand. A press records the ruling in place with `desk decide`; a ruling that holds a secret, or starts with `-`, is refused. A decision with a `preview` draws its rows as checkboxes (all checked) and option 1 becomes `Confirm (k of n)`, disabled at zero, which records `desk decide T-n --rows <ids> --pick 1`; the other options and **Other** work as before.
 - **Branches**: grouped Needs action, Ready to merge, In progress; one row per branch or claim with its todos and state pills (including its pull request and a review's verdict), most urgent first; a review asking for changes puts the branch in Needs action. A branch with a GitHub pull request has an **Open PR** button and every row a **Copy** button for its slug; both are plain buttons, reachable by keyboard.
+- **Teammate PRs** (folded, only when the status has teammate PRs): other people's open pull requests, in their CI tone.
 - **Sessions** (folded): running sessions by title with their agent count.
-- **Agents**: per running session, the tree of its agents with description, type, model/effort, running or finished, and tokens. It refreshes when a session's subagents folder changes, at most every 2 seconds, and only while the view is visible.
+- **Agents**: per running session, the tree of its agents with description, type, model/effort, running or finished, and tokens. It refreshes when a session's subagents folder changes, at most every 2 seconds, and only while the view or the editor tab is visible.
 - **Todos** (folded, header `Todos work N · your checks M · parked K`): what is open and not on a branch, by area, the first 8 of each and `+N more`, each with its `state:` and `next:`.
 - **Tokens** (folded): today's tokens, Overlaps and Roots.
 
@@ -20,6 +21,8 @@ The extension activates on startup (`onStartupFinished`) and a **status bar item
 **Agent Desk: Set Up Desk** (command palette, outside a desk) asks for a profile (`developer` or `research`), the optional comms add-on and its folder or URL, then runs `desk init` and `desk sync` in the first workspace folder; it refuses a folder that already holds a `desk.config.json`. The comms server ships with the comms add-on fold (T-443) and is not in the kit yet. Init runs `npm install`, so it can take a few minutes.
 
 **Agent Desk: Decide** (command palette) focuses the view on its Decisions; **Refresh** is in the view's title bar.
+
+**Agent Desk: Open Desk in Editor** (the arrow in the view's title bar, or the command palette inside a desk) opens the same page in an editor tab, wide enough for the tables; running it again brings that tab forward. The tab and the sidebar view get the same updates from the same runs, and either one being visible keeps the agent graph and the minute round fresh. The activity-bar badge stays on the sidebar view.
 
 ## Needs
 

@@ -18,7 +18,7 @@ stop and report.
    unticked, stop and report which.
    Before committing, when the change touches a constant, limit or default, grep the repo (specs, docs, agent and skill prose) for its old value and update or flag each hit (spec drift).
    Docs fix: a claim about safety or behaviour must match the code (cite the file:line you checked).
-3. The repo's check command (its `quickCheck` when set; `wt finish` runs the full check after the push, while CI runs) must exit 0, or its docs check where it has one. Paste the result.
+3. The repo's check command (its `quickCheck` when set; `wt finish` runs the check its `finishCheck` picks after the push, while CI runs) must exit 0, or its docs check where it has one. Paste the result.
 4. Commit in the repo's style, ending with the Co-Authored-By trailer you were given. Do not push;
    the orchestrator runs `desk wt finish`.
 

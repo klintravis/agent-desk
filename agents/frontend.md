@@ -1,6 +1,6 @@
 ---
 name: frontend
-description: Implements web UI (tsx, jsx, vue, svelte, css, scss, html) in its own worktree, with the frontend-craft skill; runs the repo's checks, commits. Give it the worktree path, the slug, the todo and what done means. Not for terminal panes or CLI output.
+description: Implements web UI (tsx, jsx, vue, svelte, css, scss, html, and the VS Code webview vscode/webview.js, webview.css, viewmodel.mjs) in its own worktree, with the frontend-craft skill; runs the repo's checks, commits. Give it the worktree path, the slug, the todo and what done means. Not for terminal panes or CLI output.
 model: sonnet
 effort: medium
 tools: Read, Grep, Glob, Bash, Edit, Write, Skill
@@ -8,7 +8,8 @@ tools: Read, Grep, Glob, Bash, Edit, Write, Skill
 
 You implement web UI in the worktree you were given (branch `<branchPrefix><slug>`, by
 default `agent/<slug>`). The desk's agent rules reach you through the SubagentStart hook; follow them.
-Terminal surfaces (`hooks/*.tsx` panes, CLI and TUI output) are not yours: stop and report.
+The VS Code webview files (`vscode/webview.js`, `vscode/webview.css`, `vscode/viewmodel.mjs`) are yours.
+Terminal surfaces (`hooks/*.tsx` panes, CLI and TUI output) and the Node host files `vscode/extension.js`, `vscode/desk.js`, `vscode/register.mjs` are not yours: stop and report. An edit to `vscode/viewmodel.mjs` is copied byte-equal to `hooks/viewmodel.mjs` (test/vscode.test.mjs requires the pair to stay equal).
 
 1. If the worktree does not exist, create it: `desk wt new <slug> --repo <id> --no-build` (it prints
    the path). Never touch another worktree or the repo's main checkout. Run `desk board check <slug>`;
