@@ -93,7 +93,7 @@ body {
 .context { margin: 2px 0 4px; white-space: pre-wrap; }
 .option { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 3px 0; }
 .other { display: flex; gap: 6px; margin-top: 4px; }
-.free {
+.free, .val {
   flex: 1;
   min-width: 0;
   font: inherit;
@@ -102,7 +102,7 @@ body {
   border: 1px solid var(--vscode-input-border, transparent);
   padding: 2px 4px;
 }
-.choice, .record, .open, .copy, .dismiss {
+.choice, .record, .open, .copy, .dismiss, .fold {
   font: inherit;
   color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
   background: var(--vscode-button-secondaryBackground, transparent);
@@ -115,9 +115,17 @@ body {
   color: var(--vscode-button-foreground);
   background: var(--vscode-button-background);
 }
-.choice:hover, .record:hover, .open:hover, .copy:hover, .dismiss:hover { background: var(--vscode-button-hoverBackground); color: var(--vscode-button-foreground); }
+.choice:hover, .record:hover, .open:hover, .copy:hover, .dismiss:hover, .fold:hover { background: var(--vscode-button-hoverBackground); color: var(--vscode-button-foreground); }
+.fold { display: block; margin-top: 2px; padding: 0 6px; }
 .actions { display: flex; gap: 6px; margin-top: 2px; opacity: 0; }
 .row:hover .actions, .row:focus-within .actions { opacity: 1; }
-button:disabled, input:disabled { opacity: 0.5; cursor: default; }
-button:focus-visible, input:focus, summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: default; }
+button:focus-visible, input:focus, select:focus, summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 .asof { margin-top: 6px; font-size: 0.9em; }
+/* The Settings tab (webview-settings.js): the Desk tab's grid, controls and pills; these are its few extras. */
+.scope { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 6px 0; }
+.warnings { margin: 4px 0; padding-left: 18px; }
+.setting .key { font-weight: 600; }
+.setting .val { width: 100%; min-width: 6em; box-sizing: border-box; }
+.setting .floor { color: var(--vscode-descriptionForeground); }
+.facts { margin-top: 8px; }

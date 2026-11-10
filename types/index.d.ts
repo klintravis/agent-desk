@@ -6,8 +6,8 @@ export type DeskStatus = {
   active: { id: string; title: string; status: string; [k: string]: unknown }[]
   /** Open, blocked and active todos except an active one on a branch or claim (that one is in Work); active first, then by priority; never owner decisions, nor ideas unless active. */
   todos?: { id: string; title: string; status: string; [k: string]: unknown }[]
-  /** Open todos by kind, owner area left out; absent from an older CLI. */
-  counts?: { work: number; watch: number; parked: number }
+  /** Open todos by kind, owner area left out; absent from an older CLI (`measure` too). */
+  counts?: { work: number; watch: number; measure?: number; parked: number }
   claims: { slug: string; from: string; ts: string; last: string | null }[]
   sessions: { session: string; title?: string; slug?: string; agents: { type: string; about: string }[] }[] | null
   roots: { id: string; kind: string; path: string; gh?: string; defaultBranch?: string; merge?: 'direct' | 'review'; sha?: string; ci?: string; noCheck?: true }[]
@@ -15,6 +15,8 @@ export type DeskStatus = {
   prs: { slug: string; number: number; decision: string; comments: number; unresolved: number; sinceHead: number }[] | null
   teammatePrs: { repo: string; number: number; author: string; title: string; ci: 'success' | 'failure' | 'error' | 'pending' | 'expected' | 'none'; draft: boolean }[] | null
   overlaps: string[] | null
+  /** Absent from an older CLI. */
+  checks?: { slots: { slot: number; slug: string; sha: string; kind: string; since: number }[]; waiting: { slug: string; since: number }[] }
   tokens: { calls: number; fresh: number; cached: number; out: number } | null
   /** The active user layer: tasks below the shared value and values of the user file a floor raised; null when none is active. */
   user: {
@@ -22,8 +24,8 @@ export type DeskStatus = {
     below: { task: string; model: string; effort: string; shared: { model: string; effort: string } }[]
     raised: { task: string; model: string; effort: string; replaced: { model?: string; effort?: string } }[]
   } | null
-  /** The plugin's 5h plan-quota reading (percent used, reset time as the engine gave it) while under 5 hours old and not reset; null otherwise. Absent from an older CLI. */
-  quota?: { pct: number; resetsAt: string | null; atMs: number } | null
+  /** The plugin's plan-quota reading, the 5h row else the 7d row (percent used, reset time as the engine gave it) while under 5 hours old and not reset; null otherwise. Absent from an older CLI. */
+  quota?: { window?: '5h' | '7d'; pct: number; resetsAt: string | null; atMs: number } | null
   /** The kit installed in the desk and the newest public release (no v); outdated only when latest is newer. */
   version: { kit: string; latest: string | null; outdated?: true }
   /** Why the screen is partial: the refusal when desk.config.json is refused. Absent when there is none. */

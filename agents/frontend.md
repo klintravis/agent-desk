@@ -9,7 +9,7 @@ tools: Read, Grep, Glob, Bash, Edit, Write, Skill
 You implement web UI in the worktree you were given (branch `<branchPrefix><slug>`, by
 default `agent/<slug>`). The desk's agent rules reach you through the SubagentStart hook; follow them.
 The VS Code webview files (`vscode/webview.js`, `vscode/webview.css`, `vscode/viewmodel.mjs`) are yours.
-Terminal surfaces (`hooks/*.tsx` panes, CLI and TUI output) and the Node host files `vscode/extension.js`, `vscode/desk.js`, `vscode/register.mjs` are not yours: stop and report. An edit to `vscode/viewmodel.mjs` is copied byte-equal to `hooks/viewmodel.mjs` (test/vscode.test.mjs requires the pair to stay equal).
+Terminal surfaces (`hooks/*.tsx` panes, CLI and TUI output) and the Node host files `vscode/extension.js`, `vscode/desk.js`, `vscode/register.mjs` are not yours: stop and report. An edit to `vscode/viewmodel.mjs` is copied byte-equal to `hooks/viewmodel.mjs` (test/vscode-manifest.test.mjs requires the pair to stay equal).
 
 1. If the worktree does not exist, create it: `desk wt new <slug> --repo <id> --no-build` (it prints
    the path). Never touch another worktree or the repo's main checkout. Run `desk board check <slug>`;

@@ -3,7 +3,7 @@
   "publisher": "klintravis",
   "displayName": "Agent Desk",
   "description": "The desk's status and owner decisions in the VS Code sidebar, without Claude. Runs the desk's own CLI.",
-  "version": "0.11.1",
+  "version": "0.13.0",
   "license": "PolyForm-Noncommercial-1.0.0",
   "repository": { "type": "git", "url": "https://github.com/klintravis/agent-desk" },
   "engines": { "vscode": "^1.90.0" },
@@ -48,18 +48,21 @@
       { "command": "agentDesk.refresh", "title": "Refresh", "category": "Agent Desk", "icon": "$(refresh)" },
       { "command": "agentDesk.decide", "title": "Decide", "category": "Agent Desk", "icon": "$(law)" },
       { "command": "agentDesk.openInEditor", "title": "Open Desk in Editor", "category": "Agent Desk", "icon": "$(link-external)" },
+      { "command": "agentDesk.openSettings", "title": "Open Settings", "category": "Agent Desk", "icon": "$(gear)" },
       { "command": "agentDesk.register", "title": "Register Harnesses", "category": "Agent Desk" },
       { "command": "agentDesk.setup", "title": "Set Up Desk", "category": "Agent Desk" }
     ],
     "menus": {
       "view/title": [
         { "command": "agentDesk.refresh", "when": "view == agentDesk.desk", "group": "navigation" },
-        { "command": "agentDesk.openInEditor", "when": "view == agentDesk.desk", "group": "navigation" }
+        { "command": "agentDesk.openInEditor", "when": "view == agentDesk.desk", "group": "navigation" },
+        { "command": "agentDesk.openSettings", "when": "view == agentDesk.desk", "group": "navigation" }
       ],
       "commandPalette": [
         { "command": "agentDesk.decide", "when": "agentDesk.inDesk" },
         { "command": "agentDesk.refresh", "when": "agentDesk.inDesk" },
         { "command": "agentDesk.openInEditor", "when": "agentDesk.inDesk" },
+        { "command": "agentDesk.openSettings", "when": "agentDesk.inDesk" },
         { "command": "agentDesk.setup", "when": "!agentDesk.inDesk" }
       ]
     }

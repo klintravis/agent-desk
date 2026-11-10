@@ -14,6 +14,8 @@
     "outputStyle": { "type": "string" },
     "checkTimeout": { "type": "number", "minimum": 1, "description": "Seconds `desk wt finish` lets a repo check (and prePush) run before killing it; DESK_CHECK_TIMEOUT wins. Default 3600." },
     "checkSlots": { "type": "integer", "minimum": 1, "description": "Repo checks that may run at once on this machine; more wait for a slot. Default 2." },
+    "streamTools": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Permission rules a `desk stream` run gets as --allowedTools (its --tools are their names); replaces the kit default. The desk CLI rules are always added; `[]` makes `desk stream` refuse." },
+    "streamEnv": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Variable names added to the `desk stream` child's env allowlist, compared without case. GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN and DESK_TEAM_TOKEN never pass." },
     "profile": { "enum": ["developer", "research"] },
     "addons": { "type": "array", "items": { "enum": ["comms"] }, "description": "Unique entries; `loadConfig` refuses a duplicate." },
     "roles": {

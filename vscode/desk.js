@@ -105,6 +105,62 @@ async function onMessage(msg, { status, desk, openExternal, clipboard }) {
   }
 }
 
+function parseSettings(stdout) {
+  const s = JSON.parse(stdout);
+  if (!s?.keys || typeof s.keys !== 'object') throw new Error('The desk\'s agent-desk prints settings without keys, this extension needs it: update whichever is older.');
+  return s;
+}
+
+// Same rule as checkValue in lib/config.mjs (not imported: it holds when the desk's kit cannot load); the CLI checks again.
+const allowedValue = (allowed, v) => Array.isArray(allowed)
+  ? allowed.includes(v)
+  : !!allowed && Number.isInteger(v) && v >= allowed.min && (allowed.max === undefined || v <= allowed.max);
+
+// The Settings page is untrusted too. `state` is the panel's own { writing, pendingSync, teamConfirmed }; `confirm(file)` asks the owner before the first team write.
+// Writes only through the CLI. Returns null (unknown type), { did: 'ready' }, { did, key?, team?, sync? } or { error }.
+async function onSettingsMessage(msg, { keys, cache, desk, run, state, confirm }) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
+  const write = async (argv, done, ask) => {
+    if (state.writing) return { error: 'A settings change is still running: nothing changed.' };
+    state.writing = true;
+    try {
+      if (ask && !state.teamConfirmed) {
+        if (!(await confirm(ask))) return { error: 'Nothing changed.' };
+        state.teamConfirmed = true;
+      }
+      await run(desk, argv, undefined, argv[0] === 'sync' ? 300e3 : undefined);
+      return done;
+    } catch (e) {
+      return { error: e.message };
+    } finally { state.writing = false; }
+  };
+  switch (msg.type) {
+    case 'ready':
+      return { did: 'ready' };
+    case 'sync': {
+      if (!state.pendingSync) return { error: 'Nothing waits for a sync.' };
+      const r = await write(['sync'], { did: 'synced' });
+      if (!r.error) state.pendingSync = false;
+      return r;
+    }
+    case 'set':
+    case 'reset': {
+      const { key, value, team } = msg, set = msg.type === 'set';
+      if (!keys || typeof keys !== 'object') return { error: 'The settings are not loaded: nothing changed.' };
+      if (typeof key !== 'string' || !Object.hasOwn(keys, key) || typeof team !== 'boolean') return { error: 'Nothing changed.' };
+      if (set && !allowedValue(keys[key].allowed, value)) return { error: `${key} does not take that value: nothing changed.` };
+      const argv = ['settings', msg.type, key, ...(set ? [String(value)] : []), ...(team ? ['--team'] : [])];
+      const cached = Boolean(cache && Object.hasOwn(cache, key));
+      const r = await write(argv, { did: msg.type, key, team }, team && (cached ? '.claude/settings.json' : 'desk.config.json'));
+      if (r.error || !(team || cached)) return r;
+      state.pendingSync = true; // a committed write, or a cache key, takes effect only after desk sync
+      return { ...r, sync: true };
+    }
+    default:
+      return null;
+  }
+}
+
 // decisions.jsonl is committed. The check comes from the desk's kit; if it cannot load, the import throws and nothing is recorded.
 async function record(desk, id, ruling, bundled) {
   const { hasSecret } = await import(pathToFileURL(join(kitDir(desk, bundled), 'hooks', 'secretpatterns.mjs')).href);
@@ -123,4 +179,4 @@ function singleFlight(fn, merge = (_, arg) => arg) {
   return go;
 }
 
-module.exports = { singleFlight, BUNDLED, findDesk, kitDir, run, parseStatus, githubUrl, page, nonce, onMessage, record };
+module.exports = { singleFlight, BUNDLED, findDesk, kitDir, run, parseStatus, githubUrl, page, nonce, onMessage, record, parseSettings, onSettingsMessage };

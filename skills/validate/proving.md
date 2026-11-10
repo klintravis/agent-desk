@@ -22,6 +22,11 @@ The validator's steps; the claim format and what each kind proves are in `SKILL.
    exists), skip the test-commit run and the order check, judge the why, and still run the head.
    Run each command as `{ <cmd>; } > <scratch>/<slug>-run.log 2>&1; echo "exit $?"; tail -5 <scratch>/<slug>-run.log`;
    report `verified: <cmd> | exit 0` only on a pass.
+   A full-suite command (the repo's `check` or `quickCheck`, `npm test`, `claude plugin test`) takes a machine-wide check
+   slot: run it as `desk wt check <slug> --dir <scratch>/<slug>-head -- <cmd>` (`<scratch>/<slug>-base` for the baseline),
+   one copy after the other, never both at once; a command with quotes goes after `--` as one quoted argument. It exits
+   with the command's code and logs to `<scratchDir>/<slug>-wt-check.log`, which the next run overwrites (a failed run is also kept as `<slug>-check-failed-<sha7>-<ms>.log`): copy it to `<scratch>/<slug>-<head|base>-check.log` first. A targeted command (one test file, a name
+   pattern from an `accept:` note) runs directly.
 4. Compare the raw outputs, not your memory of them. Run anything timing-sensitive at least 3 times.
 5. Judge each claim:
    - **VERIFIED**: the outputs differ (or match, for a refactor) exactly as claimed, with no confound;
@@ -43,3 +48,4 @@ VERIFIED | NOT VERIFIED | INCONCLUSIVE   <claim>
 ```
 
 End with `Validation: <n> verified, <m> not verified, <k> inconclusive @<head sha>`.
+Post `FIXES NEEDED` on the board only when `m + k` is at least 1; with every claim VERIFIED post nothing.

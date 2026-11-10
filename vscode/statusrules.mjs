@@ -34,7 +34,7 @@ export function reviewOf(p) {
     p.unresolved && `${p.unresolved} unresolved`, p.sinceHead && `${p.sinceHead} new`].filter(Boolean)
   return { tone, text: words.join(' · '), action: asked || p.unresolved > 0 }
 }
-// Where a branch stands is computed once, by `desk status --json` (branchWord in bin/desk.mjs, the rule `wt merge` uses); this only
+// Where a branch stands is computed once, by `desk status --json` (branchWord in lib/board.mjs, the rule `wt merge` uses); this only
 // gives the word a tone, a group and a phrase (`one` beside it for a count of 1). The table order is the attention-line and the sort
 // order; an unknown CI counts as action.
 /** @typedef {{ word: string, tone: Tone, group: 'action' | 'ready' | 'progress', phrase: string, one: string }} Look */

@@ -7,7 +7,10 @@ const GLYPH = { err: '✕', warn: '▲', ok: '✓', info: '●', mute: '○' }; 
 function mount(root, api) {
   const doc = root.ownerDocument;
   let open = api.getState()?.open, model = null, error = null, stale = null, busy = false, agents; // agents: the host's last graph, undefined before the first, null when unavailable
+  let fold = api.getState()?.fold; // "session:node" keys whose finished children show; kept beside open, since the view is not retained while hidden
   if (!Array.isArray(open)) open = DEFAULT_OPEN;
+  if (!Array.isArray(fold)) fold = [];
+  const save = () => api.setState({ open, fold });
   // Each status redraws: half-typed rulings, the boxes opened by Other… and the focused control survive it. Kept in memory only, not in setState (a ruling may hold a secret).
   // keyed: a stable key per control (the second of a kind gets #1 and so on), so the redraw can focus its new twin.
   // unchecked: per preview decision, the row ids the owner unchecked (every row starts checked).
@@ -217,13 +220,26 @@ function mount(root, api) {
   const short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
 
   // Depth-first rows; the depth indents the row (a class on the tr, since the CSP forbids inline styles; capped at 4).
-  function agentRows(g, n, depth) {
+  // A finished node with nothing running below it hides unless its parent's toggle (fold, keyed session:id) is on.
+  function agentRows(g, n, depth, session) {
     const kind = n.model ? `${n.model}${n.effort ? `/${n.effort}` : ''}` : '';
     const first = [el('span', 'title', [n.type, kind].filter(Boolean).join(' · '))];
     if (n.about) first.push(el('div', 'note', n.about));
+    const kids = rowsOf(n.children), node = `${session}:${n.id}`, on = fold.includes(node);
+    const hidden = kids.filter((k) => !running(k)).length;
+    if (hidden) {
+      const b = button(on ? 'hide finished' : `+${hidden} finished`, 'fold', () => {
+        fold = on ? fold.filter((x) => x !== node) : [...fold, node];
+        save();
+        drawAgents(`fold:${node}`);
+      }, `fold:${node}`);
+      b.setAttribute('aria-expanded', String(on));
+      b.setAttribute('data-node', node);
+      first.push(b);
+    }
     const t = n.tokens ?? {};
     g.row([first, n.state ? [pill({ tone: n.state === 'running' ? 'info' : 'mute', text: n.state })] : '', short(t.fresh), short(t.cached), short(t.out)], `agent depth-${Math.min(depth, 4)}`);
-    for (const k of rowsOf(n.children)) agentRows(g, k, depth + 1);
+    for (const k of kids) if (on || running(k)) agentRows(g, k, depth + 1, session);
   }
   const running = (n) => (n.state === 'running' ? 1 : 0) + rowsOf(n.children).reduce((a, k) => a + running(k), 0);
 
@@ -244,7 +260,7 @@ function mount(root, api) {
       for (const s of list) {
         n += running(s.root);
         g.span(s.title || s.session || '', 'group');
-        agentRows(g, s.root, 0);
+        agentRows(g, s.root, 0, s.session);
       }
       box.append(g.table);
     } else box.append(none());
@@ -299,7 +315,7 @@ function mount(root, api) {
     d.append(track(el('summary', '', n == null ? title : `${title} ${n}`), `section:${id}`), body);
     d.addEventListener('toggle', () => {
       open = ORDER.filter((x) => (x === id ? d.open : open.includes(x)));
-      api.setState({ open });
+      save();
     });
     return d;
   }
@@ -370,25 +386,29 @@ function mount(root, api) {
 
   // The Agents section changes about every 2 s while an agent works: it alone is rebuilt, so the rest of the page keeps its state.
   const agentsSlot = el('div');
+  const agentKey = (k) => k === 'section:agents' || k.startsWith('fold:');
   function fillAgents() {
-    keyed.delete('section:agents');
+    for (const k of keyed.keys()) if (agentKey(k)) keyed.delete(k);
     agentsSlot.textContent = '';
     agentsSlot.append(section('agents', 'Agents', agentsSection));
   }
-  function drawAgents() {
-    const focused = keyed.get('section:agents') === doc.activeElement;
+  function drawAgents(want) {
+    const was = [...keyed].find(([k, e]) => agentKey(k) && e === doc.activeElement)?.[0];
     fillAgents();
-    if (focused) keyed.get('section:agents').focus();
+    keyed.get(want ?? was)?.focus();
   }
 
   function draw(want) {
     const was = [...keyed].find(([, e]) => e === doc.activeElement);
     const { selectionStart: from, selectionEnd: to } = was?.[1] ?? {};
+    // build() empties the page, which clamps the document scroll to the top; put it back.
+    const page = doc.scrollingElement, top0 = page?.scrollTop;
     keyed.clear();
     build();
+    if (page) page.scrollTop = top0;
     const now = keyed.get(want ?? was?.[0]);
     if (!now) return;
-    now.focus();
+    now.focus({ preventScroll: !want }); // a requested target scrolls into view; a refresh keeps the scroll
     if (!want && from != null) now.setSelectionRange(from, to);
   }
 
@@ -398,15 +418,16 @@ function mount(root, api) {
     // From the host: { type: 'status', model }, { type: 'agents', sessions }, { type: 'error', text } or { type: 'section', id }.
     receive(msg) {
       if (!msg || typeof msg !== 'object') return;
+      let want;
       if (msg.type === 'status') { model = msg.model && typeof msg.model === 'object' ? msg.model : null; error = stale = null; busy = false; if (!model) agents = undefined; }
       else if (msg.type === 'agents') {
         agents = Array.isArray(msg.sessions) ? msg.sessions : null;
         if (model) return drawAgents();
       }
       else if (msg.type === 'error') { const t = String(msg.text ?? ''); if (msg.stale && model) { stale = t; error = null; } else { error = t; stale = null; } busy = false; }
-      else if (msg.type === 'section' && ORDER.includes(msg.id)) { open = ORDER.filter((x) => x === msg.id || open.includes(x)); api.setState({ open }); }
+      else if (msg.type === 'section' && ORDER.includes(msg.id)) { open = ORDER.filter((x) => x === msg.id || open.includes(x)); save(); want = `section:${msg.id}`; }
       else return;
-      draw();
+      draw(want);
     },
   };
 }

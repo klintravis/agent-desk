@@ -1,6 +1,7 @@
 // VS Code glue over desk.js and register.mjs: the Desk webview view, its refresh and its messages, harness registration.
 const vscode = require('vscode');
 const { singleFlight, BUNDLED, findDesk, run, parseStatus, page, nonce, onMessage } = require('./desk');
+const { activateSettings } = require('./extension-settings');
 const { version } = require('./package.json');
 
 // An ES module: the extension host's CommonJS cannot require() it, so it loads here and refresh awaits it.
@@ -254,6 +255,7 @@ function activate(context) {
     vscode.workspace.onDidChangeWorkspaceFolders(findAndRefresh),
     vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('agentDesk.harnesses')) void register(); }),
   );
+  activateSettings({ vscode, context, getDesk: () => desk, run, settle: SETTLE });
   findAndRefresh();
 }
 

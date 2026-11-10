@@ -367,6 +367,35 @@ test('pane: every status field is drawn, the meters once unfolded', async ($, on
   await pane.unmount()
 })
 
+test('pane: Checks row in the unfolded meters shows each held slot with minutes and the waiter count; none when idle', async ($, on) => {
+  const at = new Date(Date.now() - 4 * 60000)
+  deskStub(on, { s: json({
+    at: new Date().toISOString(),
+    checks: { slots: [{ slot: 0, slug: 'alpha', sha: 'a'.repeat(40), kind: 'full', since: at.getTime() }], waiting: [{ slug: 'beta', since: at.getTime() }] },
+  }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'meters' })
+  await wait()
+  expect((await pane.find({ type: 'Text', text: /^Checks\s*$/ }))?.text).toBeTruthy()
+  expect((await pane.find({ type: 'Text', text: /^alpha · 4 min$/ }))?.text).toBeTruthy()
+  expect((await pane.find({ type: 'Text', text: /^1 waiting$/ }))?.text).toBeTruthy()
+  await pane.unmount()
+})
+
+test('pane: Checks row says none when no slot is held and nothing waits', async ($, on) => {
+  deskStub(on, { s: json({ checks: { slots: [], waiting: [] } }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'meters' })
+  await wait()
+  expect((await pane.find({ type: 'Text', text: /^Checks\s*$/ }))?.text).toBeTruthy()
+  expect((await pane.find({ type: 'Text', text: /^none$/ }))?.text).toBeTruthy()
+  await pane.unmount()
+})
+
 test('pane: a folded Teammate PRs line unfolds to one tinted line per PR; none says so; a null list draws nothing', async ($, on) => {
   const t = (n: number, ci: 'failure' | 'success' | 'pending', extra = {}) => ({ repo: 'o/r', number: n, author: 'sam', title: 'Tidy', ci, draft: false, ...extra })
   const status = { s: json({ teammatePrs: [t(1, 'failure'), t(2, 'success', { draft: true }), t(3, 'pending')] }) }
@@ -411,6 +440,27 @@ test('pane: the meters row lists one Roots line per root with its path, once unf
   await pane.unmount()
 })
 
+test('pane: the Todos label has the measurements segment, dropped when the status has no measure', async ($, on) => {
+  deskStub(on, { s: json({ counts: { work: 12, watch: 3, measure: 6, parked: 4 } }) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await pane.find({ key: 'todos' }))?.text).toBe('▸ Todos work 12 · your checks 3 · measurements 6 · parked 4')
+  await pane.unmount()
+})
+
+test('pane: a label is never run into its value (Overlaps unavailable)', async ($, on) => {
+  deskStub(on, { s: json({}) }, [])
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await pane.press({ key: 'meters' })
+  await wait()
+  expect((await pane.find({ type: 'Text', text: /^Overlaps/ }))?.text).toMatch(/^Overlaps\s/)
+  await pane.press({ key: 'meters' })
+  await pane.unmount()
+})
+
 // The Needs-you strip: a wrapping Box of one Text per item after its heading.
 const needs = async (pane: { find: (q: object) => Promise<{ props?: Record<string, unknown> } | undefined>; findAll: (q: object) => Promise<{ text?: string }[]> }) => {
   const strip = await pane.find({ type: 'Box', text: /^▲ Needs you:/ })
@@ -423,7 +473,7 @@ const H = 'a'.repeat(40), OK = 'CI aaaaaaa success'
 const br = (b: Partial<DeskStatus['branches'][number]> = {}) => ({ slug: 'x', head: H, ci: OK, state: 'ready', verdict: `MERGE @${H}`, behind: null, ...b })
 
 test('branchState: one word for each state, needing action before ready before in progress', () => {
-  // The word is computed by the CLI (test/desk.test.mjs); the pane only gives it a tone, a group and an order.
+  // The word is computed by the CLI (test/board.test.mjs); the pane only gives it a tone, a group and an order.
   const look = (state: string) => branchState(br({ state }))
   expect(look('ready')).toMatchObject({ word: 'ready', tone: 'ok', group: 'ready' })
   expect(look('needs review')).toMatchObject({ word: 'needs review', tone: 'warn', group: 'action' })
@@ -917,7 +967,7 @@ test('pane: near full only: the band reads the ctx row, no Button', async ($, on
   await ui.unmount()
 })
 
-// What `desk decide --json` prints: test/units.test.mjs and test/desk.test.mjs pin that shape. A hooks test cannot import bin/desk.mjs.
+// What `desk decide --json` prints: test/decide.test.mjs and test/units.test.mjs pin that shape. A hooks test cannot import lib/decide.mjs.
 const printed = (id: string, options: (string | { label: string; why?: string })[], title = 'pick', context: string | null = null) =>
   `${JSON.stringify({ id, title, context, options: options.map((o) => (typeof o === 'string' ? { label: o } : o)) })}\n`
 const NONE = 'null\n'

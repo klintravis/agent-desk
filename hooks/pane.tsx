@@ -232,7 +232,7 @@ export function registerPane(on: On) {
     const me = await $.session.id().catch(() => '')
     const v = s && viewModel(s)
     // mono: the padded labels only line up in a fixed-width face, and an editor's pane is not one by default.
-    const row = (label: string, ...kids: unknown[]) => <Box key={label}><Text dimColor mono>{label.padEnd(8)}</Text>{kids as never}</Box>
+    const row = (label: string, ...kids: unknown[]) => <Box key={label}><Text dimColor mono>{label.padEnd(9)}</Text>{kids as never}</Box>
     const section = (title: string, kids: unknown) => <Box key={title} flexDirection="column" marginTop={1}><Text size="heading" weight="semibold">{title}</Text>{kids as never}</Box>
     const fold = (id: string, label: string, ...beside: unknown[]) => (
       <Box key={id} gap={1}>
@@ -381,6 +381,10 @@ export function registerPane(on: On) {
               {v && row('Overlaps', v.meters.overlaps === null ? none('unavailable') : v.meters.overlaps.length ? <Box flexDirection="column" flexShrink={1}>{[
                 ...v.meters.overlaps.slice(0, 3).map((o) => <Text key={o.file} color="orange" wrap="truncate-end">{o.file} · {o.n} branches</Text>),
                 ...(v.meters.overlaps.length > 3 ? [<Text key="more" dimColor>+{v.meters.overlaps.length - 3} more</Text>] : []),
+              ]}</Box> : none())}
+              {v?.meters.checks && row('Checks', v.meters.checks.slots.length || v.meters.checks.waiting ? <Box flexDirection="column" flexShrink={1}>{[
+                ...v.meters.checks.slots.map((l, i) => <Text key={`slot-${i}`} wrap="truncate-end">{l}</Text>),
+                ...(v.meters.checks.waiting ? [<Text key="waiting" dimColor>{v.meters.checks.waiting} waiting</Text>] : []),
               ]}</Box> : none())}
             </Box>
           )}

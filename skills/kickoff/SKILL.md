@@ -1,10 +1,11 @@
 ---
 name: kickoff
 description: >-
-  Start of the day: gather the desk's live state, find the work, and plan the first 3-6 todos (slug,
-  kind and task id, what runs in parallel, what waits for the owner), written into the todos, then hand
-  over to `orchestrate`. Use at the start of a session or day, or when the user says "kickoff",
-  "start the day", "plan the day", "what should we work on".
+  Start of the day, as a role: `developer` (default) gathers the desk's live state, finds the work, plans
+  the first 3-6 todos (slug, kind and task id, what runs in parallel, what waits for the owner) and hands
+  over to `orchestrate`; `monitor` gathers the state and hands over to `monitor`; `planner` gathers the state and hands over to `plan`. Use at the start of a
+  session or day, or when the user says "kickoff", "kickoff monitor", "kickoff planner", "start the day", "plan the day",
+  "what should we work on".
 ---
 
 # Kickoff
@@ -12,8 +13,11 @@ description: >-
 The counterpart of `handoff`: handoff closes the day, kickoff opens it, `orchestrate` then runs it.
 Several sessions run at once: write only todos, never edit
 `board.jsonl` or other sessions' fields. The one exception is `D tidy --apply`, run by `handoff`, which applies a fixed
-rule to other sessions' `owner` fields and orphan files; never make such a change by hand, and kickoff does not apply
+rule to other sessions' `owner` fields, orphan files and empty stray worktree folders; never make such a change by hand, and kickoff does not apply
 it. `D` below is the desk CLI, run as the session context names it.
+
+Role: the skill argument (`kickoff monitor`; on Copilot the owner's words, "kickoff as monitor"). `developer` is the default: steps 1-5, then the pipeline skill (default `orchestrate`).
+Step 1 is shared; `monitor` then skips steps 2-5 and continues with the `monitor` skill, planning no work; `planner` skips them too and continues with the `plan` skill, planning no day.
 
 1. **Gather facts.** Read the rulings (`D decide --list`) and what waits to be verified live
    (`D todo list --area watch`), then `D status --fetch` (it fetches every repo; Roots shows each default

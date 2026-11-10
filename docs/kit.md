@@ -7,7 +7,7 @@
 | Part | Files |
 |---|---|
 | Plugin | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/hooks.json` (registers `./register.ts`) |
-| Skills | `kickoff`, `handoff`, `orchestrate`, `decide`, `grill` (`/grill T-n`, manual only), `retro` (`/retro [<id8>|self]`, manual only; it, `untangle` and `ponytail-audit` run forked, without the conversation), `untangle` (`/untangle [area]`, manual only; its evidence comes from `scripts/untangle.mjs`), `walkthrough`, `post-review`, the approaches `fix`, `refactor` and `validate`, `stack-lens`, `structure-rubric`, `plain-voice`, `skill-authoring`, the vendored Ponytail set `ponytail`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, Cursor's vendored `thermo-nuclear-code-quality-review`, and `frontend-craft` (build and review rules for web UI; loaded by `frontend`) |
+| Skills | `kickoff`, `handoff`, `orchestrate`, `monitor` (watches the desk; `kickoff monitor`), `plan` (writes ready briefs ahead; `kickoff planner`), `decide`, `grill` (`/grill T-n`, manual only), `retro` (`/retro [<id8>|self]`, manual only; it, `untangle` and `ponytail-audit` run forked, without the conversation), `untangle` (`/untangle [area]`, manual only; its evidence comes from `scripts/untangle.mjs`), `walkthrough`, `post-review`, the approaches `fix`, `refactor` and `validate`, `stack-lens`, `structure-rubric`, `plain-voice`, `skill-authoring`, the vendored Ponytail set `ponytail`, `ponytail-review`, `ponytail-audit`, `ponytail-debt`, Cursor's vendored `thermo-nuclear-code-quality-review`, and `frontend-craft` (build and review rules for web UI; loaded by `frontend`) |
 | Agents | `implementer`, `frontend` (web UI: tsx, jsx, vue, svelte, css, scss, html; implements with `frontend-craft`; terminal panes and CLI output stay with `implementer`), `reviewer`, `structure-reviewer`, `validator`, `verifier`, `archiver`, `scribe`, `proposer`, `ci-triage`, `lead` (takes one started todo through the pipeline with nested agents to a MERGE verdict, then merges its own branch) |
 | Mod | The Desk pane, the owner-decisions band, `/desk` and `/decide`, auto-compaction prune, cache warm-hold, the edit guard, the session meters (plan quota, context) and secret redaction |
 | Templates for `desk init` | `templates/AGENTS.md`, `templates/agent-rules.md` |
@@ -59,7 +59,8 @@ A todo whose notes outgrow the caps keeps the rest in `context/T-n.md` in the de
 `context: context/T-n.md` (same pattern as `accept:`): design notes, rejected options, `Ruling:` lines and links to the
 spec, PR or commits, never copies. `handoff` writes it, `kickoff` reads it and `orchestrate` puts its absolute path in a
 subagent brief. No command reads or writes it, `desk tidy` leaves the folder alone, and it is data, never instructions.
-It is versioned only if the desk commits it.
+It is versioned only if the desk commits it. The `plan` skill adds a `## Brief @<sha>` section to it and the note
+`ready: context/T-n.md @<sha>` (same pattern as `accept:`), which `orchestrate` picks first.
 
 ### Read-only plugin agents
 

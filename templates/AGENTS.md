@@ -31,9 +31,10 @@ stopping, run the `handoff` skill: it writes only your own todos.
 - If a repo uses a spec workflow (its own `CLAUDE.md` / `AGENTS.md` says so), every change follows it.
 - Checks: the repo's `check` command from `desk.config.json`; read only the exit code and the
   failure blocks.
-- Parallel streams: `desk stream <slug> <task-file> [--todo T-n]` starts a headless Claude session
-  that claims, implements, reviews and merges itself after its MERGE verdict (log in the scratch folder); the desk
-  session watches (`desk status --watch`) and merges what is left (`desk wt merge --ready`).
+- Parallel streams: `desk stream <slug> <task-file> --budget <usd> [--todo T-n]` starts a headless Claude session
+  that claims, implements, reviews and merges itself after its MERGE verdict (log in the scratch folder); a monitor
+  session (`kickoff monitor`, the `monitor` skill) watches with `desk status --watch`; the desk session merges
+  what is left (`desk wt merge --ready`).
 - Delegate with the `orchestrate` skill, the desk's pipeline skill (`kickoff` hands over to the one named here; agents `implementer`, `frontend`, `reviewer`, `structure-reviewer`,
   `validator`, `verifier`, `archiver`, `scribe`, `proposer`, `ci-triage`, `lead`; stack lenses from `stack-lens`). Review with a fresh
   `reviewer` before merging.

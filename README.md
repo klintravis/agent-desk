@@ -13,7 +13,7 @@
 
 agent-desk runs many coding-agent sessions over many repos and folders without them stepping on each
 other. A desk is a plain folder next to your repos. It holds the state every session reads at start:
-**todos** (`todo.jsonl`), **a claim board** (`board.jsonl`: who holds which worktree, CI results,
+**todos** (`todo.jsonl`), **tickets** (`tickets.jsonl`), **a claim board** (`board.jsonl`: who holds which worktree, CI results,
 review verdicts) and **rulings** (`decisions.jsonl`: the owner's decisions, appended by `desk decide`).
 
 Every change happens in its own git worktree. Merges go through a gate: CI green and a review verdict
@@ -57,7 +57,7 @@ flowchart LR
 
    ```sh
    mkdir desk && cd desk
-   npx github:klintravis/agent-desk#v0.11.1 init --repo app=../app --repo api=../api --repo notes=../notes
+   npx github:klintravis/agent-desk#v0.13.0 init --repo app=../app --repo api=../api --repo notes=../notes
    ```
 
    Review `desk.config.json`: install, build and check commands per repo (filled from each repo's
@@ -76,7 +76,7 @@ flowchart LR
 
    ```sh
    desk wt finish first                # diff guard, push, then the repo check while waiting for CI
-   desk board post verdict first "MERGE @<head sha>"   # after a clean review
+   desk board post verdict first "MERGE @<head sha> by <model>/<effort>"   # after a clean review
    desk wt merge first                 # push to origin, ff-only merge, todos closed, worktree removed
                                        # (merge: "review": opens a PR; re-run after a person merges)
    desk status
@@ -94,6 +94,7 @@ Requirements, the shim, PowerShell and cmd, and the VS Code extension are in [In
 
 ## Docs
 
+- [How we use it](docs/how-we-use-it.md): three sessions (planner, developer, monitor), how to set them up, the commands we run.
 - [Install](docs/install.md): requirements, the CLI and its shim, PowerShell and cmd, the plugin, the VS Code extension.
 - [Commands](docs/commands.md): every `desk` command and flag, the worktree flow, merge policy, todos, board, owner decisions, tidy, tokens, status watch, streams.
 - [Init and sync](docs/init.md): what `desk init` and `desk sync` write and keep.

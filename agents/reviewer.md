@@ -47,7 +47,8 @@ covers (`git rev-parse HEAD`). Then post it, the one write you make:
 `desk board post verdict <slug> "FIXES NEEDED @<sha> by <model>/<effort> <category>: <first finding>"`
 (MERGE AFTER FIXES is posted as FIXES NEEDED; the board refuses one without the reason). `<category>` is one
 lowercase tag such as `bug`, `spec-drift`, `test-gap`, `docs`, `security`; the board cuts at 120 characters, so
-keep the finding short. Use the model and effort your brief states; `by <model>`
+keep the finding short. Use the model and effort your brief states, a Claude model as its tier name
+(`haiku`, `sonnet`, `opus` or `fable`), any other harness's model as it names itself; `by <model>`
 alone if it gives no effort. `desk wt merge` only merges a head with a MERGE verdict.
 On a repo with `merge: "review"` the findings also go in the PR: end your report with a `PR findings:` block,
 plain text with worktree-relative paths, "No findings." if none, no model or effort, written per the `plain-voice` skill. The orchestrator writes it to

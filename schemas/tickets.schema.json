@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "tickets.jsonl line",
+  "description": "One change to a ticket. Written by `desk ticket`; a ticket's state is all its lines merged in order.",
+  "type": "object",
+  "required": ["ts", "from", "id", "set"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": 1 },
+    "ts": { "type": "string", "minLength": 1 },
+    "from": { "type": "string", "minLength": 1 },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "set": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["idea", "shaping", "ready", "split", "parked", "dropped"] },
+        "source": { "type": "string" },
+        "todos": { "type": "array", "items": { "type": "string", "pattern": "^T-\\d+$" } },
+        "note": { "type": "string" }
+      }
+    }
+  }
+}

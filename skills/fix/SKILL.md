@@ -35,7 +35,7 @@ the cause is unknown, and an implementer briefed with its repro, test and cause 
    directly before a third fix.
 5. **Fix once, in the shared code.** `git grep` every caller of what you change. Fix the cause, not
    each caller. The same fault elsewhere in your scope: fix it too; outside your scope: report it.
-6. **Prove it.** The test from step 2 passes; the repo's check (its `quickCheck` when set) exits 0. Paste the failing-before and
+6. **Prove it.** The test from step 2 passes; the repo's check (its `quickCheck` when set), run as `desk wt check <slug> --quick` so it takes a check slot, exits 0. Paste the failing-before and
    passing-after output.
 
 Never: weaken or edit an existing assertion to pass, add a retry, a swallowed error or a clamp that

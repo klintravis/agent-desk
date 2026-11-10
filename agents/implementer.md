@@ -38,7 +38,9 @@ default `agent/<slug>`). The desk's agent rules reach you through the SubagentSt
    early return flattens, leftover debug output. Keep behaviour unchanged. When the change touches a
    constant, limit or default, grep the repo (specs, docs, agent and skill prose) for its old value and update or flag each hit (spec drift).
 6. The repo's final check must exit 0: its `quickCheck` in the desk's `desk.config.json` when set
-   (`desk wt finish` runs the check its `finishCheck` picks after the push, while CI runs), otherwise its `check` (or the one its docs name). Read only the exit code and the failure blocks. Run each `accept:` command on the todo
+   (`desk wt finish` runs the check its `finishCheck` picks after the push, while CI runs), otherwise its `check` (or the one its docs name).
+   Run it as `desk wt check <slug> --quick` (`quickCheck` when set, else `check`): it waits for a machine-wide check slot.
+   Run the check directly only when there is no worktree (a folder repo, a `desk stream --desk` run). Read only the exit code and the failure blocks. Run each `accept:` command on the todo
    and paste its output; one that does not show its expected result means you are not done.
 7. Commit with a message in the repo's style, ending with the Co-Authored-By trailer you were given.
    Do not push; the orchestrator runs `desk wt finish`.

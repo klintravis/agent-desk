@@ -9,7 +9,7 @@ import { isMain } from '../lib/config.mjs';
 export const SUITES = {
   core: ['npm test', 'claude plugin test', 'claude plugin validate .'],
   docs: ['node scripts/test.mjs test/docs-check.test.mjs test/release.test.mjs test/context.test.mjs'],
-  comms: ['cd addons/comms && npm ci && npm run check'],
+  comms: ['cd addons/comms && npm ci --ignore-scripts && npm run check'],
 };
 const DOCS = /^(?:[^/]+\.md|(?:changelog\.d|docs|openspec)\/.*)$/;
 // The add-on's conformance test runs `desk adapter test` against its MCP server (lib/adapter.mjs, lib/schema.mjs, contract/), so those cross-route.
@@ -20,14 +20,30 @@ export const suites = (paths) => (paths.length ? [...new Set(paths.flatMap(suite
 
 const git = (...a) => spawnSync('git', a, { encoding: 'utf8' });
 
-function changed() {
+function base() {
   for (const ref of ['origin/develop', 'develop']) {
     const b = git('merge-base', 'HEAD', ref);
-    if (b.status !== 0) continue;
-    const d = git('diff', '--name-only', '--no-renames', '-z', b.stdout.trim(), 'HEAD');
-    return d.status === 0 ? d.stdout.split('\0').filter(Boolean) : [];
+    if (b.status === 0) return b.stdout.trim();
   }
-  return [];
+  return null;
+}
+
+function changed() {
+  const b = base();
+  if (!b) return [];
+  const d = git('diff', '--name-only', '--no-renames', '-z', b, 'HEAD');
+  return d.status === 0 ? d.stdout.split('\0').filter(Boolean) : [];
+}
+
+// True when the file's diff only touches "version" lines. At most 4 changed lines: one version pair in package.json, or a couple in plugin.json
+// (a bigger diff runs full).
+function versionOnly(path) {
+  const b = base();
+  if (!b) return false;
+  const d = git('diff', '-U0', '--no-renames', b, 'HEAD', '--', path);
+  if (d.status !== 0) return false;
+  const lines = d.stdout.split('\n').filter((l) => /^[+-]/.test(l) && !/^(?:---|\+\+\+)/.test(l));
+  return lines.length > 0 && lines.length <= 4 && lines.every((l) => /^[+-]\s*"version":/.test(l));
 }
 
 // Quick check: typecheck plus only the tests the changed paths select. Not an import trace: a test that reaches a module only
@@ -37,7 +53,12 @@ const SHARED = /^(?:package\.json|scripts\/test\.mjs|test\/(?:helpers|gh-stub)\.
 const PLUGIN = /^(?:hooks|skills|agents)\//;
 const CONTENT = /^(?:skills|agents)\//;
 
-export function quick(paths, testFiles, read) {
+// A release bump touches only these files' version fields; it counts as a CHANGELOG.md change (docs suite).
+const BUMP = /^(?:package\.json|vscode\/package\.json|\.claude-plugin\/plugin\.json|addons\/comms\/extension\/package(?:-lock)?\.json)$/;
+
+export function quick(paths, testFiles, read, isBump = () => false) {
+  const bumped = paths.filter((p) => BUMP.test(p) && isBump(p));
+  if (bumped.length) paths = [...paths.filter((p) => !bumped.includes(p)), 'CHANGELOG.md'];
   const full = ['npm run typecheck', ...Object.values(SUITES).flat()];
   if (!paths.length || paths.some((p) => SHARED.test(p))) return full;
   const tests = new Set();
@@ -46,7 +67,7 @@ export function quick(paths, testFiles, read) {
     const base = p.split('/').pop();
     const name = base.replace(/\.[^.]+$/, '');
     const mention = new RegExp(`[/'"]${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
-    const hit = testFiles.filter((t) => t === p || t === `test/${name}.test.mjs` || t.startsWith(`test/${name}-`) || mention.test(read(t)));
+    const hit = testFiles.filter((t) => t === p || t === `test/${name}.test.mjs` || t.startsWith(`test/${name}-`) || (p.startsWith('vscode/') && /^test\/vscode-.*\.test\.mjs$/.test(t)) || mention.test(read(t)));
     if (!hit.length && !PLUGIN.test(p)) return full;
     hit.forEach((t) => tests.add(t));
   }
@@ -77,7 +98,7 @@ if (isMain(import.meta.url)) {
   const [flag, name] = process.argv.slice(2);
   if (flag === '--quick') {
     const testFiles = existsSync('test') ? readdirSync('test').filter((f) => f.endsWith('.test.mjs')).map((f) => `test/${f}`) : [];
-    const cmds = quick(changed(), testFiles, (f) => readFileSync(f, 'utf8'));
+    const cmds = quick(changed(), testFiles, (f) => readFileSync(f, 'utf8'), versionOnly);
     if (name === '--list') console.log(JSON.stringify(cmds));
     else process.exit(runCommands(cmds));
     process.exit(0);

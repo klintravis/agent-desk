@@ -10,7 +10,7 @@ description: >-
 # Handoff
 
 Several sessions run at once: write only what you own. The one exception is `desk tidy --apply`, which applies a fixed
-rule to other sessions' `owner` fields and orphan files; never make such a change by hand.
+rule to other sessions' `owner` fields, orphan files and empty stray worktree folders; never make such a change by hand.
 `D` below is the desk CLI, run as the session context names it.
 
 1. `D status --fetch` (it fetches every repo). This session is `$CLAUDE_CODE_SESSION_ID`'s first 8 chars (`owner` without one).
@@ -39,12 +39,14 @@ rule to other sessions' `owner` fields and orphan files; never make such a chang
      `D decide T-n --pick <n>` and, for the owner's own words, `D decide T-n '<ruling>'` in single quotes
      (closes the todo and appends it to `decisions.jsonl`);
    - things to verify live: `D todo add "<what>" --area watch`; `D todo done T-n` on a watch todo
-     this session verified;
+     this session verified. A check only the owner can do gets one note per step,
+     `D todo note T-n "step: <action> | <expected>"` (numbered in note order); a check an agent can
+     measure gets none;
    - every new todo gets `--summary "<about 50 characters>"`;
    - efficiency: run `D tokens 12`; for any agent of this session with peak context over 250k or
      fresh input over 500k, `D todo note T-n "<agent, numbers, why>"` on the session's todo.
 4. Todos and stream files of other sessions: read, never edit by hand; only `D tidy --apply` in step 5 changes them.
-5. **Tidy**: run `D tidy --apply` and relay what it did (owners cleared, files deleted, any question raised). It closes
+5. **Tidy**: run `D tidy --apply` and relay what it did (owners cleared, files and empty worktree folders deleted, any question raised). It closes
    no todo and does not write the board.
 6. **Scorecard** (Claude Code): print it in your final message, built only from `<desk>/board.jsonl`
    and the CLI. One line per todo this session merged: `T-n slug: tokens, fix rounds, rebases, CI reds`.

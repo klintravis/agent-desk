@@ -21,12 +21,12 @@ With `copilot` ticked, the extension runs `desk sync`'s Copilot writer once per 
 | Desk pane, owner-decisions band, `/desk`, `/decide` | yes (mod) | no (the `decide` skill walks the decisions) |
 | Auto-compaction prune, cache warm-hold | yes (mod) | no |
 | Edit guard (refuses `sed -i` and heredoc edits) | yes (mod) | no |
-| `desk tokens`, running sessions in `desk status` | yes (reads Claude transcripts) | no |
+| `desk tokens`, running sessions in `desk status` | yes (reads Claude transcripts) | yes (reads Copilot session records) |
 | `desk stream` (headless runs) | yes (`claude -p`) | no |
 | [User settings](settings.md#user-settings): model and effort, `floor` | applied by `orchestrate` at spawn | advisory: Claude aliases are not Copilot model ids and no per-call effort is documented. `.github/agents` never changes with the user file. |
 | [User settings](settings.md#user-settings): `cache` | written to `.claude/settings.local.json` | no effect |
 
-The pane, warm-hold, prune, the edit guard, the token report and streams are Claude-only.
+The pane, warm-hold, prune, the edit guard and streams are Claude-only; the token report reads Copilot sessions too.
 
 **One hook source.** Copilot runs hooks from every source it finds and does not deduplicate them,
 so the context hooks live only in `.claude/settings.local.json`. Each hook command is a plain

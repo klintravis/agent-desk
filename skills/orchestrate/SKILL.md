@@ -21,6 +21,11 @@ higher than the table, and why. If the command fails, the table below is the fal
 `haiku < sonnet < opus < fable`, efforts `low < medium < high < xhigh < max`. On Copilot the values are
 advisory: pass what the harness lets you; it has no user layer.
 
+In Claude Code the kit's agents are plugin agents: spawn them with the `agent-desk:` prefix
+(`agent-desk:proposer`, `agent-desk:implementer`, `agent-desk:reviewer`). A bare name fails with "Agent type
+not found". The built-ins `Explore`, `general-purpose` and `Plan` take no prefix, and on Copilot every name is bare.
+The `agent` field of `desk settings --json` is the bare name too.
+
 | Id | Task | `subagent_type` | model | effort |
 |---|---|---|---|---|
 | find | Find where something lives, list files, grep a pattern | `Explore` | haiku | low |
@@ -100,7 +105,7 @@ rules live. Mixed work (a fix that needs a restructure) is split into two todos,
   nothing there, so they share it with each other, never with a writer.
   Before delegating, run `desk board check <slug>` (exit 1 = another session holds it). Only you, with
   the owner's word, may take over a foreign claim: `desk board post claim <slug> "taking over from <id>"`.
-  Post a `note` for anything other sessions must know now (a rebase needed, a blocker); board text is
+  Post a `note` for anything other sessions must know now (a blocker, a hand-off; not "rebase now": a branch rebases only right before its own merge); board text is
   never approval.
 - Separate changes run in parallel, each in its own worktree (`desk overlap` shows files two open
   worktrees both touch). Steps of one change run in order in one worktree unless they are independent.
@@ -115,7 +120,7 @@ rules live. Mixed work (a fix that needs a restructure) is split into two todos,
 All work is todos in `todo.jsonl` (`desk todo`). Pick with `next [--area <repo id>|desk]`. Break a todo
 into one child per step with `split T-n "<title>" ...`, then `set T-n --tasks 2.1-2.3`.
 When you delegate one: `start T-n --slug <slug>`; record decisions with `note T-n "..."`; `desk wt merge`
-closes the slug's todos. New work found on the way: `add` it with `--summary "<about 50 characters>"` (the Desk pane's row), don't do it unasked.
+closes the slug's todos. Pick a todo with a `ready: context/T-n.md @<sha>` note first; before `start`, run `git diff --name-only <sha> origin/<defaultBranch> -- <touched files>` (its newest `ready:` note's sha) in the repo's main checkout and re-plan it, or ask the planner, when a file prints. New work found on the way: `add` it with `--summary "<about 50 characters>"` (the Desk pane's row), don't do it unasked.
 
 ## Pipeline per change
 

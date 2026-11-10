@@ -33,7 +33,7 @@ MERGE (every finding FIXED, no new defect), or FIXES NEEDED (list them). If the 
 Then post it, the one write you make:
 `desk board post verdict <slug> "MERGE @<sha> by <model>/<effort>"`, or
 `desk board post verdict <slug> "FIXES NEEDED @<sha> by <model>/<effort> <category>: <first remaining finding>"`,
-with the SHA from step 5 and the model and effort your brief states; `by <model>` alone if it gives no effort
+with the SHA from step 5 and the model and effort your brief states, a Claude model as its tier name (`haiku`, `sonnet`, `opus` or `fable`), any other harness's model as it names itself; `by <model>` alone if it gives no effort
 (`<category>` is a lowercase category tag such as `bug`, `spec-drift`, `test-gap`, `docs`, `security`; one short line); the board refuses it without.
 When no fix commit landed (HEAD equals the reviewed SHA) and every item is UPHELD, the reviewer's verdict
 still names the head: post `MERGE @<sha> by <model>/<effort> overrides: disputed findings upheld` instead of

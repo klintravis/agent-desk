@@ -5,7 +5,7 @@
 ## User settings
 
 Each user can tune model, effort and cache for themselves in `~/.agent-desk/settings.json`, without changing a file the
-team shares. The kit reads this file and never writes it, and nothing from it reaches a committed file. It is for
+team shares. The kit reads this file and writes it only through `desk settings set` and `desk settings reset`, and nothing from it reaches a committed file. It is for
 choices, not secrets: `tasks`, `cache`, `leads`, `mergeWip` and `$schema` are the only keys read, and anything else warns by name and is
 ignored. A malformed file warns and is ignored. It never breaks a command. The shape is in
 `schemas/user-settings.schema.json`.
@@ -56,6 +56,20 @@ own Claude settings is shadowed in a desk that sets the key. `desk sync` and `de
 warn. Removing a value removes the key at the next full `desk sync`. A key written by `desk wt new` or
 `desk sync <checkout>` and removed from your file before any full sync stays in that checkout.
 
+**Set and reset.** `desk settings set <key> <value> [--team]` checks the value with the rules above and writes it;
+`desk settings reset <key> [--team]` removes it (and parents it leaves empty) so the layer below shows through. Keys are
+`<task>.model`, `<task>.effort` (for example `lead.model`), `leads`, `mergeWip`, `promptCacheTtl`,
+`subagentPromptCacheTtl`, `idleCompaction` and `autoCompactWindow`; any other key is refused with the list. The value is
+read as JSON when it parses (`4`, `true`, `150000`), else as a string (`opus`, `5m`). Without `--team` the command
+writes your file; with `--team` it writes `desk.config.json`, except a cache key, which goes to the desk's
+`.claude/settings.json` (where the desk's cache values live). It exits 1 and changes nothing on a bad value, or on a file that does not
+parse. Other keys, key order, indent, line ends, BOM and the final newline are kept; a file with mixed indents is
+written with its first indent. A missing file is created. Cache keys and `--team` writes print `run desk sync to apply`.
+
+**Keys for a page.** `desk settings --json` holds `keys`: per settable key, `value`, `source` (`kit`, `team`,
+`personal`, `floor` or `unset`), `allowed` (a list, or `{ min, max }`), the `kit`, `team` and `personal` value, and
+`floor` on task keys. `tasks`, `cache`, `leads` and `mergeWip` keep their fields and their `desk`/`user` source names.
+
 - Run `desk sync` after an edit, and restart open sessions. `desk settings` says when the desk folder has not caught up.
 - `promptCacheTtl` and `subagentPromptCacheTtl` take `5m` or `1h` (Claude Code 2.1.242 or later). `1h` is ignored while a
   subscription draws usage credits. `CLAUDE_CODE_PROMPT_CACHE_TTL` and `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` beat
@@ -78,5 +92,34 @@ warn. Removing a value removes the key at the next full `desk sync`. A key writt
 | `DESK_CHECK_SLOTS_DIR` | read by `desk wt finish`; set by the tests | The folder of the machine-wide check slots (`checkSlots`), instead of `agent-desk-check-slots` under the system temp folder. Only processes that share the folder share the slots. |
 | `AGENT_DESK_COLD_GUARD` | read by the mod | `refuse` drops the first send to a cold cache; anything else only warns. |
 | `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` | read by Claude Code | `1` turns on the mod's function hooks. |
-| `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT` | removed by `desk stream` | Stripped from the stream child's environment, with `CLAUDE_CODE_SESSION_ID`. |
+| `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT`, `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`, `CLAUDE_PID`, `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_CHILD_SESSION` | removed by `desk stream` | Stripped from the stream child's environment, with `CLAUDE_CODE_SESSION_ID`. |
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `DESK_TEAM_TOKEN` | removed by `desk stream` | Never reach the stream child, even when `streamEnv` lists them. |
+
+### The stream child's environment
+
+`desk stream` passes the child only the variables on an allowlist; everything else stays behind. Names
+are compared without case (`Path` passes as `PATH`, `gh_token` is dropped like `GH_TOKEN`).
+`desk stream --dry-run` prints the names that would pass on its `env:` line, never a value.
+
+- Names: `PATH`, `PATHEXT`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `TMPDIR`,
+  `SYSTEMROOT`, `SYSTEMDRIVE`, `WINDIR`, `COMSPEC`, `PROGRAMFILES`, `PROGRAMFILES(X86)`, `PROGRAMW6432`,
+  `COMMONPROGRAMFILES`, `COMMONPROGRAMFILES(X86)`, `COMMONPROGRAMW6432`, `PROGRAMDATA`, `ALLUSERSPROFILE`,
+  `HOMEDRIVE`, `HOMEPATH`, `USERNAME`, `USERDOMAIN`, `COMPUTERNAME`, `OS`, `PROCESSOR_ARCHITECTURE`,
+  `NUMBER_OF_PROCESSORS`, `USER`, `LOGNAME`, `SHELL`, `TZ`, `LANG`, `TERM`, `HTTP_PROXY`, `HTTPS_PROXY`,
+  `NO_PROXY`, `ALL_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSH_AUTH_SOCK`,
+  `GH_CONFIG_DIR`, `CLOUD_ML_REGION`, `DESK_HOME`, `DESK_CHECK_TIMEOUT`, `DESK_CHECK_SLOTS_DIR`,
+  `AGENT_DESK_SETTINGS` and `AGENT_DESK_COLD_GUARD`.
+- Prefixes: `LC_`, `XDG_`, `CLAUDE_`, `ANTHROPIC_`, `VERTEX_REGION_` (the model's own credentials and
+  provider setup live there). `AWS_` passes only when the caller has `CLAUDE_CODE_USE_BEDROCK` set, and
+  `GOOGLE_` only when it has `CLAUDE_CODE_USE_VERTEX` set.
+- The desk's `streamEnv` names (see [the config](config.md)).
+- Never: `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SSE_PORT`,
+  `CLAUDE_CODE_MESSAGING_SOCKET`, `CLAUDE_CODE_MESSAGING_TOKEN`, `CLAUDE_PID`,
+  `CLAUDE_CODE_SESSION_ATTENDED`, `CLAUDE_CODE_CHILD_SESSION`, `NODE_OPTIONS`, `GH_TOKEN`,
+  `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` and `DESK_TEAM_TOKEN`, whatever
+  matched. `DESK_HOME` is then set to the desk folder.
+
+Two consequences. `gh` in a stream (PR create, the CI wait) works only with a login stored by
+`gh auth login` (keyring or hosts file), not one held in `GH_TOKEN`. And the comms server a stream
+loads starts without `DESK_TEAM_TOKEN`, so a stream cannot post for the team member.
 

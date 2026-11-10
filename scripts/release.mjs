@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Release helper: `bump <version>`, `notes <tag>` and `publish <tag>`. No dependencies.
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { join, dirname } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/config.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const RELEASE_REPO = 'klintravis/agent-desk';
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const VERSION = /("version"\s*:\s*")([^"]*)(")/;
 
@@ -114,20 +116,50 @@ export function notes(tag, root = ROOT) {
 
 // The public repo gets one commit per release: the tag's top-level entries named in KEEP, on top of
 // its own main, so the private history and the private folders stay out. Never push a private branch or tag to it.
-export function publish(tag, root = ROOT, remote = 'public') {
-  notes(tag, root);
+// `gh(args)` and `pack(vscodeDir, outFile)` are injected so a test never reaches the real gh or npx; the real ones are wired in the isMain block.
+// The vsix is built from the tag's tree in a temp worktree, before any push; the GitHub release follows the push, or a re-run of it.
+export function publish(tag, root = ROOT, remote = 'public', { gh, pack } = {}) {
+  if (!gh || !pack) throw new Error('publish needs the gh and pack runners');
+  const body = notes(tag, root);
   const git = (...a) => execFileSync('git', ['-C', root, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   // notes read the checkout, the push ships the tag's tree: they must agree.
   try { git('diff', '--quiet', tag, '--', ...manifests(root), 'CHANGELOG.md'); } catch { throw new Error(`${tag} does not match the checked-out version files`); }
   try { git('merge-base', '--is-ancestor', tag, 'main'); } catch { throw new Error(`tag ${tag} is not on main`); }
-  const head = git('ls-remote', remote, 'refs/heads/main').split(/\s/)[0];
-  if (head) git('fetch', '-q', remote, 'refs/heads/main');
   // Root entries are `<mode> <type> <sha>\t<name>`; the kept subtrees are reused as they are, the tag is not touched.
   const kept = git('ls-tree', '-z', tag).split('\0').filter((e) => KEEP.has(e.slice(e.indexOf('\t') + 1)));
   const tree = execFileSync('git', ['-C', root, 'mktree', '-z'], { encoding: 'utf8', input: kept.map((e) => e + '\0').join('') }).trim();
-  const commit = git('commit-tree', tree, ...(head ? ['-p', head] : []), '-m', `Release ${tag}`);
-  git('push', '-q', '--atomic', remote, `${commit}:refs/heads/main`, `${commit}:refs/tags/${tag}`);
-  return commit;
+  // A tag already public with this tree is a re-run (the release step failed last time); another tree is refused.
+  // Read FETCH_HEAD at once: the main fetch below overwrites it. --no-tags keeps the private tag of the same name.
+  const published = git('ls-remote', remote, `refs/tags/${tag}`).split(/\s/)[0];
+  if (published) {
+    git('fetch', '-q', '--no-tags', remote, `refs/tags/${tag}`);
+    if (git('rev-parse', 'FETCH_HEAD^{tree}') !== tree) throw new Error(`${tag} is already on ${remote} with a different tree`);
+  }
+  const tmp = mkdtempSync(join(tmpdir(), 'release-'));
+  const vsix = join(tmp, `agent-desk-${tag}.vsix`);
+  try {
+    git('worktree', 'add', '-q', '--detach', join(tmp, 'src'), tag);
+    pack(join(tmp, 'src', 'vscode'), vsix);
+    let commit = published;
+    if (!published) {
+      const head = git('ls-remote', remote, 'refs/heads/main').split(/\s/)[0];
+      if (head) git('fetch', '-q', remote, 'refs/heads/main');
+      commit = git('commit-tree', tree, ...(head ? ['-p', head] : []), '-m', `Release ${tag}`);
+      git('push', '-q', '--atomic', remote, `${commit}:refs/heads/main`, `${commit}:refs/tags/${tag}`);
+    }
+    const repo = ['--repo', RELEASE_REPO];
+    let exists = true;
+    try { gh(['release', 'view', tag, ...repo]); } catch { exists = false; }
+    if (exists) gh(['release', 'upload', tag, vsix, ...repo, '--clobber']);
+    else {
+      writeFileSync(join(tmp, 'notes.md'), body);
+      gh(['release', 'create', tag, vsix, ...repo, '--verify-tag', '--title', tag, '--notes-file', join(tmp, 'notes.md')]);
+    }
+    return commit;
+  } finally {
+    try { git('worktree', 'remove', '--force', join(tmp, 'src')); } catch { /* never added */ }
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 // Run only as the entry point; isMain compares real paths, so a node_modules/agent-desk junction still runs it.
@@ -136,7 +168,15 @@ if (isMain(import.meta.url)) {
   try {
     if (cmd === 'bump' && arg) { bump(arg); console.log(`bumped to ${arg}`); }
     else if (cmd === 'notes' && arg) console.log(notes(arg));
-    else if (cmd === 'publish' && arg) console.log(`published ${arg} as ${publish(arg)}`);
+    else if (cmd === 'publish' && arg) {
+      const gh = (args) => execFileSync('gh', args, { stdio: 'inherit' });
+      // One command string with a shell: Windows cannot spawn npx.cmd directly (as in scripts/test.mjs). The -o path is relative with forward slashes, so nothing needs quoting.
+      const pack = (cwd, out) => {
+        const r = spawnSync(`npx --yes @vscode/vsce@4.1.0 package --no-dependencies -o ${relative(cwd, out).replaceAll('\\', '/')}`, { shell: true, cwd, stdio: 'inherit' });
+        if (r.status !== 0) throw new Error('vsce package failed');
+      };
+      console.log(`published ${arg} as ${publish(arg, ROOT, 'public', { gh, pack })}; release: https://github.com/${RELEASE_REPO}/releases/tag/${arg}`);
+    }
     else throw new Error('usage: release.mjs bump <x.y.z> | notes v<x.y.z> | publish v<x.y.z>');
   } catch (e) { console.error(`release: ${e.message}`); process.exit(1); }
 }
