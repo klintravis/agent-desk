@@ -1,5 +1,5 @@
 // The Desk view's client. It draws the host's view model (viewModel in viewmodel.mjs) with createElement and
-// textContent only, so desk text is never markup, and it sends only refresh, decide, openPr and copySlug.
+// textContent only, so desk text is never markup, and it sends only refresh, agentsOpen, decide, openPr and copySlug.
 const TONES = ['err', 'warn', 'ok', 'info', 'mute'];
 const DEFAULT_OPEN = ['decisions', 'branches'];
 const GLYPH = { err: '✕', warn: '▲', ok: '✓', info: '●', mute: '○' }; // a chip never leans on colour alone
@@ -11,6 +11,10 @@ function mount(root, api) {
   if (!Array.isArray(open)) open = DEFAULT_OPEN;
   if (!Array.isArray(fold)) fold = [];
   const save = () => api.setState({ open, fold });
+  let sentAgents; // the Agents bit the host last heard: it needs the changes only
+  const sendAgents = () => {
+    if (open.includes('agents') !== sentAgents) api.postMessage({ type: 'agentsOpen', open: sentAgents = open.includes('agents') });
+  };
   // Each status redraws: half-typed rulings, the boxes opened by Other… and the focused control survive it. Kept in memory only, not in setState (a ruling may hold a secret).
   // keyed: a stable key per control (the second of a kind gets #1 and so on), so the redraw can focus its new twin.
   // unchecked: per preview decision, the row ids the owner unchecked (every row starts checked).
@@ -209,7 +213,7 @@ function mount(root, api) {
     const rows = rowsOf(model.sessions.rows);
     if (rows.length) {
       const g = grid(['Session', 'Agents']);
-      for (const s of rows) g.row([s.title ?? s.id ?? '', `${s.agents ?? 0}`]);
+      for (const s of rows) g.row([[el('span', '', s.title ?? s.id ?? ''), ...(s.state ? [pill({ tone: s.tone, text: s.state })] : [])], `${s.agents ?? 0}`], tone(s.tone));
       box.append(g.table);
     } else box.append(none());
     const m = more(model.sessions?.more);
@@ -316,6 +320,7 @@ function mount(root, api) {
     d.addEventListener('toggle', () => {
       open = ORDER.filter((x) => (x === id ? d.open : open.includes(x)));
       save();
+      sendAgents();
     });
     return d;
   }
@@ -413,6 +418,7 @@ function mount(root, api) {
   }
 
   draw();
+  sendAgents();
   api.postMessage({ type: 'refresh' });
   return {
     // From the host: { type: 'status', model }, { type: 'agents', sessions }, { type: 'error', text } or { type: 'section', id }.
@@ -425,7 +431,7 @@ function mount(root, api) {
         if (model) return drawAgents();
       }
       else if (msg.type === 'error') { const t = String(msg.text ?? ''); if (msg.stale && model) { stale = t; error = null; } else { error = t; stale = null; } busy = false; }
-      else if (msg.type === 'section' && ORDER.includes(msg.id)) { open = ORDER.filter((x) => x === msg.id || open.includes(x)); save(); want = `section:${msg.id}`; }
+      else if (msg.type === 'section' && ORDER.includes(msg.id)) { open = ORDER.filter((x) => x === msg.id || open.includes(x)); save(); sendAgents(); want = `section:${msg.id}`; }
       else return;
       draw(want);
     },

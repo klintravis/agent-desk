@@ -63,12 +63,16 @@ finds the desk from the current folder. The hooks and the shim still use the pin
 The repo is its own marketplace:
 
 ```text
-/plugin marketplace add klintravis/agent-desk
+/plugin marketplace add klintravis/agent-desk#v<version>
 /plugin install agent-desk@agent-desk
 ```
 
+The `#v<version>` pins the release tag, as in the npm install above. To check a downloaded `.vsix`, run
+`sha256sum -c SHA256SUMS` with the `SHA256SUMS` file from the same release.
+
 The mod part (everything under `hooks/`) runs only when Claude Code's function hooks are on
 (`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`). With them off the engine does not load it, so it does
-nothing; the skills and agents still work. Outside a desk the mod runs only what does not depend on
+nothing; the skills and agents still work. With them off the review gate refuses every MERGE
+posted from Claude, because posts are not stamped. Outside a desk the mod runs only what does not depend on
 a desk: auto-compaction prune, secret redaction and the session meters. No pane, warm-hold, edit
 guard or context.

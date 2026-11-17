@@ -26,6 +26,6 @@ rule broken is a finding only with the concrete case your review skill demands.
 `lenses/gate-integrity.review.md` is review-only and the main reviewer reads it on every change.
 
 This table is what `desk lenses <slug>` applies, as path and added-line rules plus the todo's kind
-(`lib/lenses.mjs`), then a `critical` line from the repo's `critical` globs, which is not a lens; a lens it cannot see in a diff (a hot path, a feature gate) the brief names by hand.
+(`lib/lenses.mjs`), then a `critical` line from the repo's `critical` globs, a `big` line and a `review` line, none of which is a lens; a lens it cannot see in a diff (a hot path, a feature gate) the brief names by hand.
 
 The rules see Python, Go, C# and Java test files and their subprocess, environment and file-write lines, but there is no lens file for those stacks (nor SQL, ...): use the repo's linters and conventions.

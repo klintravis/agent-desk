@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/tracker_transition",
+  "title": "tracker_transition",
+  "description": "Move one tracker item to the status named in `to`, or with dryRun check that it could move and change nothing. A server refuses a move that needs input the call cannot carry, with isError.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["id", "to"],
+      "properties": {
+        "id": { "type": "string" },
+        "to": { "type": "string" },
+        "dryRun": { "type": "boolean" },
+        "comment": { "type": "string" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id", "from", "to", "status", "statusCategory", "moved"],
+      "properties": {
+        "id": { "type": "string" },
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "status": { "type": "string" },
+        "statusCategory": { "type": "string", "enum": ["new", "indeterminate", "done"] },
+        "moved": { "type": "boolean" }
+      }
+    }
+  }
+}

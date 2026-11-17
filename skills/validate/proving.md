@@ -5,36 +5,37 @@ The validator's steps; the claim format and what each kind proves are in `SKILL.
 1. Collect the claims: `accept:` notes on the todo (`desk todo show T-n`), new spec scenarios in the
    branch, and any the brief adds. None and the change alters behaviour: say so, and write the claims
    you can infer from the todo, marked *inferred*.
-2. **Treatment**: a detached copy of the head in your scratch folder, never the worktree itself (other
-   agents read it meanwhile): `git -C <worktree> worktree add --detach <scratch>/<slug>-head HEAD`, the
-   repo's `copy` paths from `desk.config.json` copied in from its main checkout, its install step if the
-   command needs it, then each command there.
-3. **Baseline**, for kinds that compare (fix, refactor, perf): the same with `<scratch>/<slug>-base` at
-   the base ref. Same command, same data, same environment. Tests and scripts the branch added (a fix's
-   new test, a refactor's pins and equivalence script) don't exist on the base: copy them in from the
-   head first. Always remove both copies at the end, even after a failure:
-   `git -C <worktree> worktree remove --force <scratch>/<slug>-<head|base>`.
-   **Feature**: the base is the test commit, found by its receipt (`git log --grep '^red:' origin/<default>..HEAD`;
-   no match is NOT VERIFIED). `git log --name-only --reverse origin/<default>..HEAD` must show the test
-   commit, touching only tests, before the first non-test commit. The command must exit non-zero on the
-   test commit on the behaviour's assertion, not "module not found", and exit 0 on the head. When the
-   receipt is `red: n/a <why>` (`new module` is valid when no assertion can fail before the module
-   exists), skip the test-commit run and the order check, judge the why, and still run the head.
-   Run each command as `{ <cmd>; } > <scratch>/<slug>-run.log 2>&1; echo "exit $?"; tail -5 <scratch>/<slug>-run.log`;
-   report `verified: <cmd> | exit 0` only on a pass.
-   A full-suite command (the repo's `check` or `quickCheck`, `npm test`, `claude plugin test`) takes a machine-wide check
-   slot: run it as `desk wt check <slug> --dir <scratch>/<slug>-head -- <cmd>` (`<scratch>/<slug>-base` for the baseline),
-   one copy after the other, never both at once; a command with quotes goes after `--` as one quoted argument. It exits
-   with the command's code and logs to `<scratchDir>/<slug>-wt-check.log`, which the next run overwrites (a failed run is also kept as `<slug>-check-failed-<sha7>-<ms>.log`): copy it to `<scratch>/<slug>-<head|base>-check.log` first. A targeted command (one test file, a name
-   pattern from an `accept:` note) runs directly.
-4. Compare the raw outputs, not your memory of them. Run anything timing-sensitive at least 3 times.
-5. Judge each claim:
-   - **VERIFIED**: the outputs differ (or match, for a refactor) exactly as claimed, with no confound;
+2. Run `desk wt prove <slug>`. It runs each `accept:` command on a detached copy of the head, and on a
+   base copy for fix, refactor and perf (the test commit for a feature), prints one block per claim and
+   posts the `validation` line. When a proof already counts for the head and the claims are unchanged, it
+   prints that report again with a `reused:` line and runs nothing: judge that report. Run
+   `desk wt prove <slug> --fresh` only for a claim you doubt (INCONCLUSIVE, a flaky test, an isolation
+   rerun), and name that claim and why in your report. Read each block, then judge (step 4).
+3. What the command does not judge:
+   - **Feature**: `git log --name-only --reverse origin/<default>..HEAD` must show the `red:` test commit,
+     touching only tests, before the first non-test commit. The base must fail on the behaviour's
+     assertion, not "module not found". For `red: n/a <why>`, judge the why (`new module` is valid).
+     prove runs each claim at the test commit whose `red:` line names the claim's command (else the oldest
+     `red:` commit that touches a test file; a `red: n/a` commit counts whatever it touches). A `--test-name-pattern` run that matched no tests is NOT
+     VERIFIED with the note `matched no tests on the head` (or `on the base`): the pattern or the receipt is
+     wrong, so it goes back to the implementer; never overrule the verdict.
+   - **Fix**: the base copy gets the branch's test files and the test support files it adds, not support
+     files it changes. A base that fails on "module not found" or a missing export is not a fail on the
+     claim: judge it INCONCLUSIVE unless the output shows the assertion failing. A block that prints
+     `head only (<why>)` ran no base: judge the why as for `red: n/a`.
+   - **Perf** and anything timing-sensitive: run at least 3 times (`--fresh`) and compare the numbers yourself.
+     A measured claim (no `fails on the base`) always reads INCONCLUSIVE. With nothing VERIFIED, time it
+     on the base and the head, at least 3 runs each. A head no worse gets the validator's
+     `desk wt prove <slug> --measured "<claim>: <base figure> -> <head figure>"`, run in the foreground,
+     one per claim, and no FIXES NEEDED; a worse head gets FIXES NEEDED.
+4. Judge each claim from the raw output in its block, not from memory:
+   - **VERIFIED**: the outputs differ (or match, for a refactor or a claim that says `exit 0 on the head and on the base`) exactly as claimed, with no confound;
    - **NOT VERIFIED**: unchanged, wrong direction, or short of the threshold;
    - **INCONCLUSIVE**: no valid baseline, a noisy signal, a failed run, or an environment difference.
+     Rerun it with `--fresh` before you settle on this.
 
 Never soften a NOT VERIFIED. Never mark a claim VERIFIED from a test name, a log line or the
-implementer's report: only from output you produced in this run.
+implementer's report: only from the report `desk wt prove` printed in this run, reused or fresh, or output you produced.
 
 ## Report
 
@@ -49,3 +50,4 @@ VERIFIED | NOT VERIFIED | INCONCLUSIVE   <claim>
 
 End with `Validation: <n> verified, <m> not verified, <k> inconclusive @<head sha>`.
 Post `FIXES NEEDED` on the board only when `m + k` is at least 1; with every claim VERIFIED post nothing.
+A measured claim recorded with `--measured` (see **Perf**) does not count toward `k` here: it gets no FIXES NEEDED.

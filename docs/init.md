@@ -13,7 +13,8 @@ What `desk init` does:
 - It writes these files: `desk.config.json`, `AGENTS.md`, `CLAUDE.md` (which imports `AGENTS.md`),
   `agent-rules.md`, empty `todo.jsonl`, `board.jsonl` and `decisions.jsonl`, `.gitignore`,
   `<desk>.code-workspace`, the `desk` shim and `package.json`, which pins the kit (an
-  existing `package.json` gets the devDependency added). Then it runs `npm install`.
+  existing `package.json` gets the devDependency added). Then it runs `npm install`. A desk with a role
+  then runs `desk sync` and prints a `kit` line naming the pinned kit and the build it ran; a sync that throws only warns, one that fails a step exits 1 as `desk sync` would, and either way the closing line keeps its `./desk sync` hint.
 - It never overwrites the content of an existing file it wrote (the files above and `package.json`),
   with these exceptions: the `folders` list of the `.code-workspace` file (its settings stay) is
   refreshed on every run, and `init` and `sync` rewrite a `desk` that carries
@@ -23,9 +24,9 @@ What `desk init` does:
   `--repo` id, `--harness` with no value and a `--harness` entry other than `claude` or `copilot` are errors before anything is written.
 - `--profile developer|research` (default `developer`) and `--with comms` set `profile`, `addons` and `roles` in
   the new config (always written: `developer`, `[]`, `{}` by default). `--with comms` adds
-  `roles.comms` as a folder at `--comms-root <path>` (default `../comms`) or, with `--comms-url <url>`, an http
-  backend; the two flags need `--with comms` and exclude each other. A value outside those lists is an error before
-  anything is written; a repeated `--with` counts once. The comms server ships with the comms add-on fold (T-443) and is not in the kit yet. The new `.gitignore` holds `.mcp.json`, which `desk sync` generates.
+  `roles.comms` as a folder at `--comms-root <path>` (default `../comms`) or, with `--comms-url <url>` and `--comms-channel <name>` (both required together), an http
+  backend; the flags need `--with comms` and exclude each other. A value outside those lists is an error before
+  anything is written; a repeated `--with` counts once. The comms server ships with the comms add-on fold (T-443) and is not in the kit yet. The new `.gitignore` holds `.mcp.json`, which `desk sync` generates (init's own sync writes it when a role is set).
 - Every line the CLI writes to `todo.jsonl`, `board.jsonl` and `decisions.jsonl` carries `"v": 1`.
   The JSON Schemas of these files and of `desk.config.json` are in the kit's `schemas/`; `desk check`
   prints a warning per line that breaks them (at most 5 per file) and the readers skip a line they
@@ -63,7 +64,8 @@ What `desk init` does:
   `"type": "stdio"` and `${VAR}` becomes `${env:VAR}`). `desk sync` owns the keys `tracker`, `wiki` and
   `comms`: it sets the configured ones and deletes the others; every other server and key stays. A pinned
   kit without `addons/comms/mcp/server.mjs` (the published kit has no add-ons) gets no `comms` server:
-  sync removes one it wrote before and warns once. No
+  sync removes one it wrote before and warns once. For a folder comms server sync installs the add-on's
+  dependencies once (`npm ci --omit=dev` in the kit's `addons/comms`) and only warns when npm fails. No
   file is created when no role is configured, one that did not change is not rewritten, and one that is
   not plain JSON is warned about and left alone (exit code unchanged). The settings files also list each
   role's read tools in `permissions.allow` and its write tools in `permissions.ask` only, and, with

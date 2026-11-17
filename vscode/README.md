@@ -2,7 +2,7 @@
 
 The desk's status and owner decisions in the sidebar, for people who run a desk without Claude. No AI: the extension runs the desk's own CLI and shows what it prints.
 
-One **Desk** view in the activity bar that mirrors the Claude plugin's Desk pane, from `desk status --json`: one page, no tabs, in the pane's colours. It refreshes within seconds when `todo.jsonl`, `board.jsonl` or `decisions.jsonl` changes (a file watcher, then a `--cached` run that reuses GitHub's last answers), and with a fresh GitHub round at start and every minute while the view is visible (and once when it is shown after a minute hidden).
+One **Desk** view in the activity bar that mirrors the Claude plugin's Desk pane, from `desk status --json`: one page, no tabs, in the pane's colours. It refreshes within seconds when `todo.jsonl`, `board.jsonl` or `decisions.jsonl` changes (a file watcher, then one settled `--cached` run that reuses GitHub's last answers; runs are spaced by the last run's duration, and a status identical to the last one redraws nothing), and with a fresh GitHub round at start and every minute while the view is visible (and once when it is shown after a minute hidden).
 
 ## The view
 
@@ -12,13 +12,13 @@ In order: the trunk line (CI of each repo's default branch), the kit version, an
 - **Branches**: grouped Needs action, Ready to merge, In progress; one row per branch or claim with its todos and state pills (including its pull request and a review's verdict), most urgent first; a review asking for changes puts the branch in Needs action. A branch with a GitHub pull request has an **Open PR** button and every row a **Copy** button for its slug; both are plain buttons, reachable by keyboard.
 - **Teammate PRs** (folded, only when the status has teammate PRs): other people's open pull requests, in their CI tone.
 - **Sessions** (folded): running sessions by title with their agent count.
-- **Agents**: per running session, the tree of its agents with description, type, model/effort, running or finished, and tokens. Finished agents are hidden unless an agent below them still runs; a `+N finished` button on an agent's row shows its finished ones, and stays on for the session. It refreshes when a session's subagents folder changes, at most every 2 seconds, and only while the view or the editor tab is visible.
+- **Agents**: per running session, the tree of its agents with description, type, model/effort, running or finished, and tokens. Finished agents are hidden unless an agent below them still runs; a `+N finished` button on an agent's row shows its finished ones, and stays on for the session. It runs only while the section is open on a visible page (the view or the editor tab), and refreshes when a session's subagents folder changes, at most every 2 seconds (more when `desk tokens` is slow).
 - **Todos** (folded, header `Todos work N · your checks M · measurements X · parked K`): what is open and not on a branch, by area, the first 8 of each and `+N more`, each with its `state:` and `next:`.
 - **Tokens** (folded): today's tokens, Overlaps and Roots.
 
 The extension activates on startup (`onStartupFinished`) and a **status bar item** (`◆ 2 · ✕ 1`: decisions waiting, red items; `Desk ✓` when none, with an accessible label that spells the counts out) shows from then on; click it to focus the view. A busy bar shows on the view while it refreshes (VS Code's own progress). The activity-bar badge (decisions plus red items) only appears once the view has been opened.
 
-**Agent Desk: Set Up Desk** (command palette, outside a desk) asks for a profile (`developer` or `research`), the optional comms add-on and its folder or URL, then runs `desk init` and `desk sync` in the first workspace folder; it refuses a folder that already holds a `desk.config.json`. The comms server ships with the comms add-on fold (T-443) and is not in the kit yet. Init runs `npm install`, so it can take a few minutes.
+**Agent Desk: Set Up Desk** (command palette, outside a desk) asks for a profile (`developer` or `research`), the optional comms add-on and its folder, or its URL and channel name, then runs `desk init` and `desk sync` in the first workspace folder; it refuses a folder that already holds a `desk.config.json`. The comms server ships with the comms add-on fold (T-443) and is not in the kit yet. Init runs `npm install`, so it can take a few minutes.
 
 **Agent Desk: Decide** (command palette) focuses the view on its Decisions; **Refresh** is in the view's title bar.
 
@@ -29,7 +29,7 @@ The extension activates on startup (`onStartupFinished`) and a **status bar item
 **Agent Desk: Open Settings** (the gear in the view's title bar, or the command palette inside a desk) opens the desk's settings from `desk settings --json` in an editor tab; running it again brings that tab forward. It shows each setting's value, where the value comes from (`personal`, `team`, `kit` or `unset`) and its floor, in three sections: Tasks, Leads and merge, Cache and compaction. A select or number field writes on change; **Reset** removes the value from the chosen scope. Writes go through the `desk settings` CLI, which checks the value again.
 
 - **Personal** writes your user file (`AGENT_DESK_SETTINGS`). If that variable is empty there is no personal file, Personal is disabled and nothing is chosen until you pick Team.
-- **Team** writes `desk.config.json`, and the cache keys write the desk's `.claude/settings.json`. Both are committed and shared with everyone on the repo. The first Team write in a tab asks you to confirm in a dialog; later Team writes in that tab do not ask again. Closing the tab resets that.
+- **Team** writes `desk.config.json`, and the cache keys write the desk's `.claude/settings.json`. Both are committed and shared with everyone on the repo. The first Team write in a tab asks you to confirm in a dialog; later Team writes in that tab do not ask again. Closing the tab resets that. A personal-only setting (`decidePrompt`, in Leads and merge) is never written to the team files: in Team its control and **Reset** are disabled, with a "personal only" note.
 - After a Team write, or a Personal write to a cache key, a **Run desk sync** button appears and stays until a sync succeeds.
 - `Warning:` lines from the desk are listed under the scope buttons.
 - The page refreshes when `desk.config.json`, the desk's `.claude/settings.json` or the user file changes, including edits made outside VS Code. Changing the workspace folders closes the tab.

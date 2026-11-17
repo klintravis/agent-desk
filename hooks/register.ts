@@ -1,11 +1,16 @@
-import type { EngineInterface as Engine, Register, SessionCompacted } from 'claude-code'
+import type { EngineInterface as Engine, Register, SessionCompacted, ToolCallResult } from 'claude-code'
 
+import { decideCheck } from './decideguard.mjs'
 import { reason, verdict } from './editguard.mjs'
-import { mentions } from './mergeguard.mjs'
+import { mentions, parse } from './mergeguard.mjs'
 import { addTurn, meter, startMeters } from './meters'
 import { inDesk, recordStyle, registerPane, setWhy, startPane, trackAgents, warmOff } from './pane'
 import { prune } from './prune'
+import { deskType, frontMatter, spawnDenial } from './spawnguard.mjs'
+import { suiteDenial, timeoutDenial } from './suiteguard.mjs'
 import { redactPrompt, registerRedact } from './redact'
+import { reviewWait, runsMerge } from './reviewwait.mjs'
+import { agentOf, BACKGROUND_MERGE, counts, FORGED, forged, markers, mergeRefused, names, NOT_STAMPED, postsMerge, rankOf, STAMP_REFUSED, stampsRefused, UNSEEN_MERGE } from './verdictstamp.mjs'
 import { AUTO_WARM, coldSend, mainRequest, mainTurn, newHold, tick, TICK } from './warmhold'
 
 // Below this the cut is not worth it; the engine's summary runs instead.
@@ -15,10 +20,118 @@ const ACTIVE = new Set(['pending', 'running'])
 // The script's own folder is the session root: a subagent's worktree sits outside the desk, so findDesk cannot walk up from it.
 // A declaration, not an arrow: the engine follows $ across a call only into a function declaration.
 async function mergeDenial($: Engine, tool: string, command: string): Promise<string | null> {
-  if (!mentions(command)) return null
+  if (!mentions(command) || !parse(command, tool).length) return null
   const stdin = JSON.stringify({ cwd: await $.session.cwd(), tool_name: tool, tool_input: { command } })
   const p = await $.process.run(['node', `${$.plugin.root}/scripts/merge-guard.mjs`], { cwd: await $.session.root(), stdin, timeoutMs: 15_000 })
   return JSON.parse(p.stdout).hookSpecificOutput?.permissionDecisionReason ?? null
+}
+
+// The four shell guards in turn; the first refusal wins. Each fails open: a guard bug must never block a shell call.
+// Edit guard: shell-scripted file edits (hooks/editguard.mjs, shared with scripts/edit-guard.mjs). Merge guard: under
+// merge "review", no push or merge into a protected branch. Suite guard: a whole suite runs only through `desk wt check`.
+// Review wait: `desk wt merge` waits while a review-type descendant of the calling loop runs (hooks/reviewwait.mjs).
+async function shellDenial($: Engine, shell: 'Bash' | 'PowerShell', command: string, desk: boolean, suiteLines: string[], agentId: string | undefined): Promise<string | null> {
+  if (!desk) return null
+  try {
+    const edit = verdict(command)
+    if (edit) return reason(edit)
+  } catch {}
+  const merge = await mergeDenial($, shell, command).catch(() => null)
+  if (merge) return merge
+  try {
+    const suite = suiteDenial(command, shell, suiteLines) ?? timeoutDenial(command, shell)
+    if (suite) return suite
+  } catch {}
+  try { return runsMerge(command, shell) ? reviewWait(await $.agent.list(), agentId) : null } catch { return null }
+}
+
+// Spawn tier guard (spawnguard.mjs): the agent file is read only when the call lacks a model or effort, once per type (a failed read counts as none).
+type Front = { model?: string, effort?: string }
+async function spawnCheck($: Engine, e: Front & { subagent_type?: string }, tiers: Record<string, string> | null, fronts: Map<string, Promise<Front>>): Promise<string | null> {
+  const type = deskType(e.subagent_type)
+  if (!type || !tiers || !Object.hasOwn(tiers, type)) return null
+  let file: Front = {}
+  if (!e.model || !e.effort) {
+    let read = fronts.get(type)
+    if (!read) fronts.set(type, read = Promise.resolve().then(() => $.fs.read(`${$.plugin.root}/agents/${type}.md`)).then((t) => (typeof t === 'string' ? frontMatter(t) : {}), () => ({})))
+    file = await read
+  }
+  return spawnDenial(e, file, tiers)
+}
+
+type ShellCall = { tool: string, command?: string, agentId?: string, run_in_background?: boolean }
+type Stamp = { agent: string, rank: string, posts: number, since: string }
+// Each loop's rank from its latest model request (turn.step), by subagent id; the main loop under MAIN.
+type Ranks = Map<string | symbol, string>
+const MAIN = Symbol('main')
+
+// The verdict stamp's step before one shell call (verdictstamp.mjs): a deny, what to stamp after the call, or null.
+// The denies have no try: they must not fail open. A failed lookup stamps nothing; the line keeps the CLI's agent, which does not count.
+async function stampCheck($: Engine, e: ShellCall, ranks: Ranks): Promise<{ deny: string } | { unseen: true } | Stamp | null> {
+  if (typeof e.command !== 'string') return null
+  const command = e.command
+  if (forged(command)) return { deny: FORGED }
+  if (stampsRefused(command)) return { deny: STAMP_REFUSED }
+  const merge = postsMerge(command), posts = names(command, e.tool)
+  if (!merge && !posts) return null
+  let agent: string | undefined
+  try {
+    agent = agentOf(e.agentId, e.agentId === undefined ? [] : await $.agent.list(), await $.env.get('AGENT_DESK_AGENT'))
+  } catch {}
+  if (merge && agent !== undefined && !counts(agent)) return { deny: mergeRefused(agent) }
+  // Monitor and a background call answer before the command prints, so there is no marker to read.
+  const background = e.tool === 'Monitor' || e.run_in_background === true
+  if (merge && background) return { deny: BACKGROUND_MERGE }
+  // A MERGE the word reader does not see as a post (`bash -c "./desk ..."`, a desk path in a variable) runs unstamped: say so.
+  if (merge && !posts) return { unseen: true }
+  if (!posts || agent === undefined || background) return null
+  // The calling loop's own entry only: never a parent's, a child's or the newest one.
+  const rank = ranks.get(e.agentId ?? MAIN) ?? ''
+  try { return { agent, rank, posts, since: new Date(await $.clock.now()).toISOString() } } catch { return null }
+}
+
+// The ids the call printed: from the tool's stdout, the file a large output went to, then what the model read.
+async function postedIds($: Engine, r: ToolCallResult, max: number): Promise<string[]> {
+  const out = (typeof r.result === 'object' && r.result !== null ? r.result : {}) as { stdout?: unknown, persistedOutputPath?: unknown }
+  const sources = [
+    () => out.stdout,
+    () => (typeof out.persistedOutputPath === 'string' ? $.fs.read(out.persistedOutputPath) : undefined),
+    () => r.text,
+    () => r.deny,
+  ]
+  for (const source of sources) {
+    const text = await Promise.resolve().then(source).catch(() => undefined)
+    const ids = typeof text === 'string' ? markers(text, max) : []
+    if (ids.length) return ids
+  }
+  return []
+}
+
+// The step after the call: one `board stamp` child for every id, run as the calling agent at its rank ('' when unknown, so the
+// session's own environment never reaches the child); the result goes back as it came.
+async function stampAfter<R extends ToolCallResult>($: Engine, s: Stamp, r: R): Promise<R> {
+  const ids = await postedIds($, r, s.posts)
+  if (!ids.length) return r
+  let stamped = false
+  try {
+    const p = await $.process.run(['node', `${$.plugin.root}/bin/desk.mjs`, 'board', 'stamp', ...ids, s.since], { cwd: await $.session.root(), env: { AGENT_DESK_AGENT: s.agent, AGENT_DESK_RANK: s.rank } })
+    stamped = p.exitCode === 0
+  } catch {}
+  return stamped ? r : withNote(r)
+}
+
+// A deny has no context entries: the note joins its text.
+function withNote<R extends ToolCallResult>(r: R, note = NOT_STAMPED): R {
+  return (r.deny !== undefined ? { deny: `${r.deny}\n${note}` } : { ...r, context: [...(r.context ?? []), note] }) as R
+}
+
+// One handler for both shell tools.
+async function stampCall($: Engine, e: ShellCall & { tool: 'Bash' | 'PowerShell' }, next: (e: never) => Promise<ToolCallResult>, ranks: Ranks): Promise<ToolCallResult> {
+  const s = await stampCheck($, e, ranks)
+  if (s && 'deny' in s) return s
+  const r = await next(e as never)
+  if (!s) return r
+  return 'unseen' in s ? withNote(r, UNSEEN_MERGE) : stampAfter($, s, r)
 }
 
 export const register: Register = (on) => {
@@ -51,10 +164,15 @@ export const register: Register = (on) => {
   // Outside a desk: no pane, no warm-hold, no edit guard. Prune and the meters stay: they are not desk rules.
   let hold = newHold(Date.now())
   let desk = false
+  let suiteLines: string[] = []
+  let tiers: Record<string, string> | null = null
   on('session.start', async ($, e, next) => {
     const r = await next(e)
-    desk = await inDesk($)
-    await startMeters($, desk)
+    const found = await inDesk($)
+    desk = found !== null
+    suiteLines = found?.suiteLines ?? []
+    tiers = found?.tiers ?? null
+    await startMeters($, desk, found?.scratch ?? '')
     // /reload-plugins re-runs this in a live session: the last main request time, stored by the tick, survives it
     const keyOf = async () => `warm-last-main:${await Promise.resolve($.session.id()).catch(() => '')}` // the id changes on /clear, so the tick asks each time
     if (desk) {
@@ -130,7 +248,10 @@ export const register: Register = (on) => {
     }
     return r
   })
+  // The verdict stamp's rank: each loop's latest request, recorded before it goes out; a bad record never fails the request.
+  const ranks: Ranks = new Map()
   on('turn.step', async function* ($, e, next) {
+    try { ranks.set(e.agentId ?? MAIN, rankOf(e.model, e.effort)) } catch {}
     if (!e.agentId) mainRequest(hold, await $.clock.now())
     yield* next(e)
   })
@@ -146,32 +267,35 @@ export const register: Register = (on) => {
     return r
   })
 
-  // Edit guard: refuse shell-scripted file edits (rule shared with scripts/edit-guard.mjs, the
-  // settings hook it will replace), on both shell tools: PowerShell is the main shell on Windows.
-  // Fails open: a guard bug must never block a shell call.
-  const editDenial = (command: string): string | null => {
-    try {
-      const why = desk ? verdict(command) : null
-      return why ? reason(why) : null
-    } catch { return null }
-  }
-  on('tool.call', { tool: 'Bash' }, ($, e, next) => {
-    const deny = editDenial(e.command)
-    return deny ? { deny } : next(e)
-  })
-  on('tool.call', { tool: 'PowerShell' }, ($, e, next) => {
-    const deny = editDenial(e.command)
-    return deny ? { deny } : next(e)
+  // Verdict stamp: the command runs as written; after a `board post` the plugin stamps the lines it printed with the
+  // calling agent (`board stamp`). Monitor only gets the denies: it answers before the command prints.
+  // One unmatched tool.call per module is redact's, so each tool with a shell command gets its own.
+  on('tool.call', { tool: 'Bash' }, ($, e, next) => stampCall($, e, next, ranks))
+  on('tool.call', { tool: 'PowerShell' }, ($, e, next) => stampCall($, e, next, ranks))
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const s = await stampCheck($, e, ranks)
+    return s && 'deny' in s ? s : next(e)
   })
 
-  // Merge guard: under merge "review", no push or merge into a protected branch (scripts/merge-guard.mjs,
-  // on both shell tools: PowerShell is the main shell on Windows). Fails open, like the edit guard.
+  // Shell guards (shellDenial: edit, merge, suite, review wait) on Bash, PowerShell (the main shell on Windows) and
+  // Monitor, which runs its command in a shell and is read as Bash. A Monitor with no command string passes.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const why = desk ? await mergeDenial($, 'Bash', e.command).catch(() => null) : null
+    const why = await shellDenial($, 'Bash', e.command, desk, suiteLines, e.agentId)
     return why ? { deny: why } : next(e)
   })
   on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
-    const why = desk ? await mergeDenial($, 'PowerShell', e.command).catch(() => null) : null
+    const why = await shellDenial($, 'PowerShell', e.command, desk, suiteLines, e.agentId)
+    return why ? { deny: why } : next(e)
+  })
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const why = typeof e.command === 'string' ? await shellDenial($, 'Bash', e.command, desk, suiteLines, e.agentId) : null
+    return why ? { deny: why } : next(e)
+  })
+  on('tool.check', { tool: ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'MultiEdit'] }, ($, e, next) => (desk ? decideCheck($, e, next) : next(e)))
+  // Spawn tier guard: in a desk, an agent-desk spawn below its settings tier. Fails open: a guard bug must never block a spawn.
+  const fronts = new Map<string, Promise<Front>>()
+  on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
+    const why = desk ? await spawnCheck($, e, tiers, fronts).catch(() => null) : null
     return why ? { deny: why } : next(e)
   })
 

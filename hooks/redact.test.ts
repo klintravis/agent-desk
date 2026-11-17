@@ -2,7 +2,6 @@ import { expect, test } from 'claude-code/testing'
 
 import { restore, scrub, scrubPii } from './redact'
 import { hasSecret, maskVendor, PRIVATE_KEY, VENDOR } from './secretpatterns.mjs'
-
 // Fixture keys are built at run time: no real-looking key sits in the source (push protection, other redactors).
 let seed = 7
 const AB = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -381,6 +380,33 @@ test('Agent, SendMessage, SubagentHandback, AskUserQuestion, WebSearch and WebFe
   expect(JSON.stringify(await $.tool.call({ tool: 'Write', content: 'x' } as never))).not.toContain(key)
 })
 
+test('role MCP tools keep placeholders, bare or as mcp__server__tool; an unlisted MCP tool gets the real value', async ($, on) => {
+  const key = `${'gh' + 'p_'}${rnd(36)}`
+  const seen: string[] = []
+  let reply: unknown = { result: `TOKEN=${key}` }
+  on('ui.notice', () => ({ value: undefined }))
+  on('tool.call', (_$, e) => { seen.push(JSON.stringify(e)); return reply as never })
+  const tag = ((await $.tool.call({ tool: 'Bash', command: 'cat .env' } as never)) as { result: string }).result.slice('TOKEN='.length)
+  expect(tag).toMatch(TAG)
+  reply = { result: 'ok' }
+  // lib/adapter.mjs ROLES.tracker, ROLES.wiki and WRITE_TOOLS; test/adapter.test.mjs keeps hooks/roletools.mjs equal to them.
+  const roles = ['tracker_search', 'tracker_get', 'tracker_create', 'tracker_comment', 'tracker_transitions', 'tracker_transition',
+    'wiki_search', 'wiki_get', 'wiki_publish', 'comms_post']
+  for (const name of roles) {
+    for (const tool of [name, `mcp__comms__${name}`, `mcp__plugin_agent-desk_tracker__${name}`]) {
+      seen.length = 0
+      await $.tool.call({ tool, text: tag } as never)
+      expect(seen[0]).toContain(tag)
+      expect(seen[0]).not.toContain(key)
+    }
+  }
+  for (const tool of ['Write', 'mcp__x__other_tool', 'comms_read', 'mcp__comms__comms_since']) {
+    seen.length = 0
+    await $.tool.call({ tool, text: tag } as never)
+    expect(seen[0]).toContain(key)
+  }
+})
+
 test('an errored Bash result holding an address comes back as an error text, not a string where an object is expected', async ($, on) => {
   const mail = `${a(6)}@${a(8)}.io`
   on('ui.notice', () => ({ value: undefined }))
@@ -711,4 +737,21 @@ test('redact: an object key holding a secret is hidden in a result and restored 
   await $.tool.call({ tool: 'Bash', env: { [tag]: '1' } } as never)
   expect(seen.at(-1)).toContain(key)
   expect(seen.at(-1)).not.toContain(tag)
+})
+
+test('a comms session file read back by a tool hides its refresh token and keeps the URL, client id and issuer (guard, D7)', async ($, on) => {
+  const token = rnd(50)
+  const session = { url: 'https://comms.example.com', clientId: 'agent-desk', issuer: 'https://idp.example.com', token }
+  let text = ''
+  on('ui.notice', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: text }) as never)
+  for (text of [JSON.stringify(session), JSON.stringify(session, null, 2)]) {
+    const r = (await $.tool.call({ tool: 'Read', file_path: 'comms-session.json' } as never)) as { result: string }
+    expect(r.result).not.toContain(token)
+    expect(r.result).toMatch(TAG)
+    expect(r.result).toContain('"url":')
+    expect(r.result).toContain('https://comms.example.com')
+    expect(r.result).toContain('agent-desk')
+    expect(r.result).toContain('https://idp.example.com')
+  }
 })

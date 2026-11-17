@@ -3,9 +3,11 @@
 import { readFileSync, writeFileSync, readdirSync, unlinkSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname, relative } from 'node:path';
+import { createHash } from 'node:crypto';
+import { join, dirname, relative, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/config.mjs';
+import { hasSecret, secretMatches } from '../hooks/secretpatterns.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_REPO = 'klintravis/agent-desk';
@@ -14,9 +16,9 @@ const VERSION = /("version"\s*:\s*")([^"]*)(")/;
 
 // The top-level entries `publish` ships. An allowlist: a new private folder stays out until named here.
 export const KEEP = new Set(['bin', 'lib', 'scripts', 'templates', 'schemas', 'contract', 'skills', 'agents', 'hooks', 'types', 'vscode',
-  '.claude-plugin', 'docs', 'README.md', 'LICENSE', 'THIRD-PARTY.md', 'package.json', '.gitignore', '.gitattributes']);
+  '.claude-plugin', 'docs', 'README.md', 'LICENSE', 'THIRD-PARTY.md', 'SECURITY.md', 'package.json', '.gitignore', '.gitattributes']);
 
-const INSTALL = /((?:npx|install -g) github:klintravis\/agent-desk)(?:#[\w.-]+)?(?![\w-])/g;
+const INSTALL = /((?:(?:npx|install -g) github:|marketplace add )klintravis\/agent-desk)(?:#[\w.-]+)?(?![\w-])/g;
 
 const read = (root, f) => readFileSync(join(root, f), 'utf8');
 // Every version file: the three fixed ones plus one folder level of plugins/*, adapters/* and addons/*.
@@ -114,20 +116,68 @@ export function notes(tag, root = ROOT) {
   return body;
 }
 
+const gitIn = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+// The tree `publish` pushes: the ref's top-level entries named in KEEP. Root entries are `<mode> <type> <sha>\t<name>`;
+// the kept subtrees are reused as they are, the ref is not touched.
+export function publishTree(dir, ref) {
+  const kept = gitIn(dir, 'ls-tree', '-z', ref).split('\0').filter((e) => KEEP.has(e.slice(e.indexOf('\t') + 1)));
+  return execFileSync('git', ['-C', dir, 'mktree', '-z'], { encoding: 'utf8', input: kept.map((e) => e + '\0').join('') }).trim();
+}
+
+// These two are the secret check's own code and fixtures: they hold secret-shaped text on purpose. They are scanned, and
+// a file passes only while every string the check flags in the whole file, sorted and joined by newlines, hashes to the
+// sha256 (hex) pinned here; any change to a flagged string, or a new one, is a hit. A test pins the hashes to today's files.
+export const SCAN_ALLOW = {
+  'hooks/secretpatterns.mjs': 'ed328c8ce5fd86c1f70a126823ba73de7c456bb35184f7ca7113540dc5289450',
+  'hooks/redact.test.ts': '3ec7a06d170d73dce8c45dc045e2515b6dec46b659945a4778d5acc053a4dfdb',
+};
+
+const BOMS = [[[0xff, 0xfe], 'utf-16le'], [[0xfe, 0xff], 'utf-16be']];
+// Text of a blob, or null for binary: a NUL in the first 8000 bytes, unless a UTF-16 BOM says it is text.
+function textOf(blob) {
+  const enc = BOMS.find(([b]) => blob[0] === b[0] && blob[1] === b[1])?.[1];
+  if (enc) return new TextDecoder(enc).decode(blob.subarray(2));
+  return blob.subarray(0, 8000).includes(0) ? null : blob.toString('utf8');
+}
+
+// The files of the pushed tree `tree` (regular, text) that the secret check flags; an allowed file only when its flagged strings differ from the pin.
+// Blobs come through one `git cat-file --batch`.
+export function secretFiles(dir, tree) {
+  const files = gitIn(dir, 'ls-tree', '-r', '-z', tree).split('\0').filter(Boolean).map((e) => {
+    const tab = e.indexOf('\t'), [mode, , sha] = e.slice(0, tab).split(' ');
+    return { mode, sha, name: e.slice(tab + 1) };
+  }).filter((f) => f.mode === '100644' || f.mode === '100755');
+  const blobs = execFileSync('git', ['-C', dir, 'cat-file', '--batch'], { input: files.map((f) => f.sha + '\n').join(''), maxBuffer: 1 << 30 });
+  const hits = [];
+  let pos = 0;
+  for (const f of files) {
+    const nl = blobs.indexOf(10, pos), header = blobs.toString('latin1', pos, nl), [, type, len] = header.split(' '), size = Number(len);
+    if (nl < 0 || type !== 'blob' || !Number.isFinite(size)) throw new Error(`unexpected cat-file header for ${f.name}`);
+    const blob = blobs.subarray(nl + 1, nl + 1 + size);
+    pos = nl + size + 2;
+    const text = textOf(blob), pin = SCAN_ALLOW[f.name];
+    if (text === null) continue;
+    if (pin === undefined ? hasSecret(text) : createHash('sha256').update(secretMatches(text).sort().join('\n')).digest('hex') !== pin) hits.push(f.name);
+  }
+  return hits;
+}
+
 // The public repo gets one commit per release: the tag's top-level entries named in KEEP, on top of
 // its own main, so the private history and the private folders stay out. Never push a private branch or tag to it.
-// `gh(args)` and `pack(vscodeDir, outFile)` are injected so a test never reaches the real gh or npx; the real ones are wired in the isMain block.
-// The vsix is built from the tag's tree in a temp worktree, before any push; the GitHub release follows the push, or a re-run of it.
-export function publish(tag, root = ROOT, remote = 'public', { gh, pack } = {}) {
-  if (!gh || !pack) throw new Error('publish needs the gh and pack runners');
+// `gh(args)` (returns stdout), `pack(vscodeDir, outFile)` and `checkNames` (the path of the private-names script) are injected so a test never reaches the real gh, npx or name list; the real ones are wired in the isMain block.
+// Every refusal (names, secrets, an existing release asset) comes before `pack` and before the push. The vsix is built from the tag's tree in a temp worktree; the GitHub release follows the push, or a re-run of it.
+export function publish(tag, root = ROOT, remote = 'public', { gh, pack, checkNames } = {}) {
+  if (!gh || !pack || !checkNames) throw new Error('publish needs the gh and pack runners and checkNames');
   const body = notes(tag, root);
-  const git = (...a) => execFileSync('git', ['-C', root, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const git = (...a) => gitIn(root, ...a);
   // notes read the checkout, the push ships the tag's tree: they must agree.
-  try { git('diff', '--quiet', tag, '--', ...manifests(root), 'CHANGELOG.md'); } catch { throw new Error(`${tag} does not match the checked-out version files`); }
-  try { git('merge-base', '--is-ancestor', tag, 'main'); } catch { throw new Error(`tag ${tag} is not on main`); }
-  // Root entries are `<mode> <type> <sha>\t<name>`; the kept subtrees are reused as they are, the tag is not touched.
-  const kept = git('ls-tree', '-z', tag).split('\0').filter((e) => KEEP.has(e.slice(e.indexOf('\t') + 1)));
-  const tree = execFileSync('git', ['-C', root, 'mktree', '-z'], { encoding: 'utf8', input: kept.map((e) => e + '\0').join('') }).trim();
+  // The tag is resolved once: every later step reads this commit, so a tag moved mid-run cannot split the checks from the push.
+  let at;
+  try { at = git('rev-parse', '--verify', `${tag}^{commit}`); } catch { throw new Error(`no tag ${tag}`); }
+  try { git('diff', '--quiet', at, '--', ...manifests(root), 'CHANGELOG.md'); } catch { throw new Error(`${tag} does not match the checked-out version files`); }
+  try { git('merge-base', '--is-ancestor', at, 'main'); } catch { throw new Error(`tag ${tag} is not on main`); }
+  const tree = publishTree(root, at);
   // A tag already public with this tree is a re-run (the release step failed last time); another tree is refused.
   // Read FETCH_HEAD at once: the main fetch below overwrites it. --no-tags keeps the private tag of the same name.
   const published = git('ls-remote', remote, `refs/tags/${tag}`).split(/\s/)[0];
@@ -138,8 +188,30 @@ export function publish(tag, root = ROOT, remote = 'public', { gh, pack } = {}) 
   const tmp = mkdtempSync(join(tmpdir(), 'release-'));
   const vsix = join(tmp, `agent-desk-${tag}.vsix`);
   try {
-    git('worktree', 'add', '-q', '--detach', join(tmp, 'src'), tag);
+    git('worktree', 'add', '-q', '--detach', join(tmp, 'src'), at);
+    let names;
+    try { names = execFileSync(process.execPath, [checkNames], { cwd: join(tmp, 'src'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
+      throw new Error(`check-names refused ${tag}: ${String(e.stdout || e.stderr || e.message).trim()}`);
+    }
+    if (names.trim() !== 'check-names: no hits') throw new Error(`check-names did not report "check-names: no hits" (skipped or unclear): ${names.trim()}`);
+    const leaks = secretFiles(root, tree);
+    if (leaks.length) throw new Error(`the published files hold a secret: ${leaks.join(', ')}`);
+    if (hasSecret(body)) throw new Error(`the release notes for ${tag} hold a secret`);
+    // Read-only, so it runs before pack and the push: a refused run leaves the public repo untouched.
+    const repo = ['--repo', RELEASE_REPO], assetName = basename(vsix);
+    let view = null;
+    try { view = gh(['release', 'view', tag, ...repo, '--json', 'assets']); } catch (e) {
+      // Only gh's "release not found" means no release yet; an auth or network failure must not look like one.
+      if (!/release not found/i.test(`${e.stderr ?? ''}${e.message}`)) throw new Error(`gh release view ${tag} failed: ${String(e.stderr || e.message).trim()}`);
+    }
+    if (view !== null) {
+      const have = JSON.parse(view).assets.map((a) => a.name);
+      const clash = [assetName, 'SHA256SUMS'].find((n) => have.includes(n));
+      if (clash) throw new Error(`release ${tag} already has ${clash}; delete it by hand (gh release delete-asset) to replace it`);
+    }
     pack(join(tmp, 'src', 'vscode'), vsix);
+    const sums = join(tmp, 'SHA256SUMS');
+    writeFileSync(sums, `${createHash('sha256').update(readFileSync(vsix)).digest('hex')}  ${assetName}\n`);
     let commit = published;
     if (!published) {
       const head = git('ls-remote', remote, 'refs/heads/main').split(/\s/)[0];
@@ -147,13 +219,10 @@ export function publish(tag, root = ROOT, remote = 'public', { gh, pack } = {}) 
       commit = git('commit-tree', tree, ...(head ? ['-p', head] : []), '-m', `Release ${tag}`);
       git('push', '-q', '--atomic', remote, `${commit}:refs/heads/main`, `${commit}:refs/tags/${tag}`);
     }
-    const repo = ['--repo', RELEASE_REPO];
-    let exists = true;
-    try { gh(['release', 'view', tag, ...repo]); } catch { exists = false; }
-    if (exists) gh(['release', 'upload', tag, vsix, ...repo, '--clobber']);
+    if (view !== null) gh(['release', 'upload', tag, vsix, sums, ...repo]);
     else {
       writeFileSync(join(tmp, 'notes.md'), body);
-      gh(['release', 'create', tag, vsix, ...repo, '--verify-tag', '--title', tag, '--notes-file', join(tmp, 'notes.md')]);
+      gh(['release', 'create', tag, vsix, sums, ...repo, '--verify-tag', '--title', tag, '--notes-file', join(tmp, 'notes.md')]);
     }
     return commit;
   } finally {
@@ -169,13 +238,16 @@ if (isMain(import.meta.url)) {
     if (cmd === 'bump' && arg) { bump(arg); console.log(`bumped to ${arg}`); }
     else if (cmd === 'notes' && arg) console.log(notes(arg));
     else if (cmd === 'publish' && arg) {
-      const gh = (args) => execFileSync('gh', args, { stdio: 'inherit' });
+      if (!process.env.AGENT_DESK_CHECK_NAMES) throw new Error('set AGENT_DESK_CHECK_NAMES to the path of the private-names check script');
+      const checkNames = resolve(process.env.AGENT_DESK_CHECK_NAMES);
+      // stdout is returned (publish reads `release view`); stderr is piped so a failure's text is in publish's error.
+      const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
       // One command string with a shell: Windows cannot spawn npx.cmd directly (as in scripts/test.mjs). The -o path is relative with forward slashes, so nothing needs quoting.
       const pack = (cwd, out) => {
         const r = spawnSync(`npx --yes @vscode/vsce@4.1.0 package --no-dependencies -o ${relative(cwd, out).replaceAll('\\', '/')}`, { shell: true, cwd, stdio: 'inherit' });
         if (r.status !== 0) throw new Error('vsce package failed');
       };
-      console.log(`published ${arg} as ${publish(arg, ROOT, 'public', { gh, pack })}; release: https://github.com/${RELEASE_REPO}/releases/tag/${arg}`);
+      console.log(`published ${arg} as ${publish(arg, ROOT, 'public', { gh, pack, checkNames })}; release: https://github.com/${RELEASE_REPO}/releases/tag/${arg}`);
     }
     else throw new Error('usage: release.mjs bump <x.y.z> | notes v<x.y.z> | publish v<x.y.z>');
   } catch (e) { console.error(`release: ${e.message}`); process.exit(1); }

@@ -1,4 +1,4 @@
-import { expect, test, type TestBody } from 'claude-code/testing'
+import { expect, test as baseTest, type TestBody } from 'claude-code/testing'
 
 import type { DeskStatus } from '../types'
 import { LOOK_EVERY, quotaColor } from './pane'
@@ -11,6 +11,9 @@ const PANE = {
   requestId: 'desk-status',
   props: { title: 'Desk', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 30 }, view: {} },
 } as const
+
+// T-875: CPU starvation under desk load slows every test here past the 5 s default
+const test = (name: string, body: TestBody) => baseTest(name, { timeoutMs: 20000 }, body)
 
 type On = Parameters<TestBody>[1]
 declare const setTimeout: (fn: (...a: never[]) => void, ms: number) => unknown // the test child has it; the hooks' lib does not
@@ -29,7 +32,7 @@ function engine(on: On, seen: { argv: string[][]; opened: number; names?: string
   on('clock.now', () => ({ value: 0 }))
   on('process.run', (_$, e) => {
     seen.argv.push([...e.argv])
-    const stdout = e.argv.at(-1) === '--json' ? json({ decisions: [{ id: 'T-1', title: 'cb-skill' }] }) : ''
+    const stdout = e.argv[2] === 'home' ? JSON.stringify({ home: '/desk', scratch: '/desk/scratch', suiteLines: [] }) : e.argv.at(-1) === '--json' ? json({ decisions: [{ id: 'T-1', title: 'cb-skill' }] }) : ''
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -41,7 +44,7 @@ test('an interactive session opens the pane and shows desk status', async ($, on
   engine(on, seen)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
-  expect(seen.argv.map((a) => a.slice(2))).toEqual([['home'], ['home', '--scratch'], ['status', '--json']])
+  expect(seen.argv.map((a) => a.slice(2))).toEqual([['home', '--json'], ['status', '--json']])
   expect(seen.opened).toBe(1)
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -191,7 +194,7 @@ test('a headless session runs only the desk probe and opens nothing', async ($, 
   const seen = { argv: [] as string[][], opened: 0, names: [] as string[] }
   engine(on, seen)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
-  expect([seen.argv.map((a) => a.at(-1)), seen.opened]).toEqual([['home', '--scratch'], 0]) // only the desk probes, no status
+  expect([seen.argv.map((a) => a.at(-1)), seen.opened]).toEqual([['--json'], 0]) // only the one desk probe, no status
   expect(seen.names).toEqual([])
 })
 
@@ -219,7 +222,7 @@ test('outside a desk the plugin is inert: no pane, no status, no edit guard', as
   on('tool.call', { tool: 'Bash' }, () => ({ result: 'ran' }) as never)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
-  expect([argv.map((a) => a.at(-1)), opened]).toEqual([['home'], 0])
+  expect([argv.map((a) => a.at(-1)), opened]).toEqual([['--json'], 0])
   const r = await $.tool.call({ tool: 'Bash', command: "sed -i 's/a/b/' x.ts" } as never)
   expect('deny' in r).toBe(false)
 })
@@ -242,14 +245,26 @@ function deskStub(on: On, status: { s: string }, argv: string[][], home = 0, o: 
     argv.push([...e.argv])
     const sub = e.argv[2]
     const d = (sub === 'decide' && o.decide?.()) || {}
-    const stdout = d.stdout ?? (sub === 'decide' ? 'Recorded T-5: take A' : sub === 'status' ? status.s : sub === 'home' ? o.homePath ?? '' : '')
+    const stdout = d.stdout ?? (sub === 'decide' ? 'Recorded T-5: take A' : sub === 'status' ? status.s : sub === 'home' ? JSON.stringify({ home: (o.homePath ?? '').trim(), scratch: null, suiteLines: [] }) : '')
     const value = { value: { exitCode: d.exitCode ?? (sub === 'home' ? home : 0), stdout, stderr: d.stderr ?? '', isStdoutTruncated: false, isStderrTruncated: false } }
     return sub === 'status' && o.hold ? o.hold().then(() => value) : value
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 }
-// Hidden = the hook hands the band to next(e); with no engine band beneath in a test, that mount throws.
-const handsOn = ($: Parameters<TestBody>[0], b: ReturnType<typeof BAND>) => $.ui.mount(b).then(() => 'drawn', (err) => String(err))
+// Hidden = the hook hands the band to next(e). The test answers beneath it, so a hand-off reads the same whether or not the harness draws a band of its own. Some harnesses (Claude Code 2.1.325) render this handler even when the hook draws, so judge by the drawn texts, not by the call count.
+const bandBeneath = (on: On) => {
+  const seen = { n: 0 }
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => { seen.n++; const { Text } = $.ui.resolve(e); return <Text>beneath</Text> })
+  return seen
+}
+// True when the mount drew only the band beneath: the hook handed on and drew nothing of its own.
+const handsOn = async ($: Parameters<TestBody>[0], seen: { n: number }, b: ReturnType<typeof BAND>) => {
+  const before = seen.n
+  const ui = await $.ui.mount(b)
+  const texts = (await ui.findAll({ type: 'Text' })).map((t) => t.text)
+  await ui.unmount()
+  return seen.n > before && texts.join('|') === 'beneath'
+}
 
 const TWO = [{ id: 'T-5', title: 'pick A' }, { id: 'T-6', title: 'pick B' }]
 
@@ -479,9 +494,10 @@ test('branchState: one word for each state, needing action before ready before i
   expect(look('needs review')).toMatchObject({ word: 'needs review', tone: 'warn', group: 'action' })
   expect(look('fixes needed')).toMatchObject({ word: 'fixes needed', tone: 'err', group: 'action' })
   expect(look('CI failed')).toMatchObject({ word: 'CI failed', tone: 'err' })
-  for (const s of ['CI stale', 'no CI yet', 'CI unknown', 'rebase']) expect(look(s)).toMatchObject({ word: s, tone: 'warn', group: 'action' }) // an unknown CI needs action
+  expect(look('check failed')).toMatchObject({ word: 'check failed', tone: 'err', group: 'action' })
+  for (const s of ['CI stale', 'no CI yet', 'CI unknown', 'rebase', 'not checked', 'not proved']) expect(look(s)).toMatchObject({ word: s, tone: 'warn', group: 'action' }) // an unknown CI needs action
   for (const s of ['CI running', 'review o/r#3']) expect(look(s)).toMatchObject({ word: s, tone: 'info', group: 'progress' })
-  const order = ['CI failed', 'fixes needed', 'CI unknown', 'rebase', 'needs review', 'ready', 'CI running', 'review o/r#3'].map((s) => look(s).order)
+  const order = ['CI failed', 'check failed', 'fixes needed', 'CI unknown', 'rebase', 'needs review', 'not checked', 'not proved', 'ready', 'CI running', 'review o/r#3'].map((s) => look(s).order)
   expect(order).toEqual([...order].sort((a, b) => a - b)) // the LOOK order, a word outside it last
   expect(look(undefined as unknown as string).word).toBe('CI unknown') // an older desk CLI sends no state
 })
@@ -754,13 +770,15 @@ test('pane: band shows decisions and near-full, hides when neither', async ($, o
   const status = { s: json({ decisions: TWO }) }
   const usage = { pct: 10 }
   deskStub(on, status, [])
+  const beneath = bandBeneath(on)
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: usage.pct * 10, window: 1000, percent: usage.pct }, rateLimits: [] } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
   let ui = await $.ui.mount(BAND('terminal'))
   expect((await ui.find({ type: 'Text', text: /waiting/ }))?.text).toBe('⚑ 2 decisions waiting ')
   await ui.unmount()
-  expect(await handsOn($, BAND('terminal', true))).toContain('no implementation for ui.render') // a survey holds the band
+  expect(await handsOn($, beneath, BAND('terminal'))).toBe(false) // drawn by the hook, not handed on
+  expect(await handsOn($, beneath, BAND('terminal', true))).toBe(true) // a survey holds the band
 
   // Near full: the red row joins the decisions row.
   usage.pct = 85
@@ -776,7 +794,7 @@ test('pane: band shows decisions and near-full, hides when neither', async ($, o
   await $.turn.complete({ answer: 'x', durationMs: 1, isAborted: false, turnId: 't' } as never).catch(() => {})
   await $.command.run({ command: 'decide', args: 'T-5 take A', ...RUN })
   await wait()
-  expect(await handsOn($, BAND('desktop'))).toContain('no implementation for ui.render')
+  expect(await handsOn($, beneath, BAND('desktop'))).toBe(true)
 })
 
 test('pane: outside a desk the band shows only near-full', async ($, on) => {
@@ -1016,18 +1034,19 @@ const typedDecide = async ($: Parameters<TestBody>[0], on: On, d: { toasts: stri
 }
 
 test('typed /decide: opens the dialog, says the way out, and records the answer', async ($, on) => {
-  const d = pressStub(on, [printed('T-5', KD), printed('T-5', KD), REC, NONE], ['(b) drop'])
+  const d = pressStub(on, [printed('T-5', KD), REC, NONE], ['(b) drop'])
   const r = await typedDecide($, on, d)
   expect(r.text).toBe('Decisions: answer in the dialog. If none opens, use /decide T-n <ruling> or desk decide.')
   expect(d.asks).toHaveLength(1)
-  expect(decides(d)).toEqual([['--json'], ['--json'], ['T-5', '(b) drop'], ['--json']])
+  // One read before the dialog: the walk starts from the decision the handler parsed.
+  expect(decides(d)).toEqual([['--json'], ['T-5', '(b) drop'], ['--json']])
 })
 
 test('typed /decide: a closed dialog records nothing and toasts nothing', async ($, on) => {
-  const d = pressStub(on, [printed('T-5', KD), printed('T-5', KD)], [{ deny: 'the owner closed it' }])
+  const d = pressStub(on, [printed('T-5', KD)], [{ deny: 'the owner closed it' }])
   await typedDecide($, on, d)
   await wait()
-  expect(decides(d)).toEqual([['--json'], ['--json']])
+  expect(decides(d)).toEqual([['--json']])
   expect(d.toasts).toEqual([])
 })
 
@@ -1635,4 +1654,25 @@ test('typed /decide T-7 --rows a,c --pick 1 reaches the CLI as five arguments', 
   await wait()
   await $.command.run({ command: 'decide', args: 'T-7 --rows a,c --pick 1', ...RUN })
   expect(decides(d)).toEqual([['T-7', '--rows', 'a,c', '--pick', '1']])
+})
+
+test('an idle holder and a waiting session show their state in the warn tone', async ($, on) => {
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.every', () => new Promise(() => {}))
+  on('clock.now', () => ({ value: 0 }))
+  on('process.run', (_$, e) => {
+    const sessions = [
+      { session: 'aaaaaaaa', title: 'Lead T-1', waiting: { type: 'permission_prompt', at: '2026-10-31T23:58:00Z' }, agents: [] },
+      { session: 'bbbbbbbb', title: 'Lead T-2', slug: 'x', idle: '2026-10-31T23:35:00Z', agents: [] },
+    ]
+    const stdout = e.argv.at(-1) === '--json' ? json({ sessions }) : ''
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await wait()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /^waiting 2m: permission prompt$/ }))?.props?.color).toBe('orange')
+  expect((await ui.find({ type: 'Text', text: /^idle 25m$/ }))?.props?.color).toBe('orange')
+  await ui.unmount()
 })

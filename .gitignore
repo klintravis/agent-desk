@@ -6,3 +6,5 @@ evals/results/
 *.log
 *.vsix
 vscode/kit/
+# claude plugin test writes config backups into the repo it runs in
+backups/

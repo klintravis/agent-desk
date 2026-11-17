@@ -231,10 +231,73 @@ export const maskKeys = (text, mask, onlyNamed = false) => {
   return pass(pass(pass(pass(unnamed, SLASHED, slashedKey), BEARER_RUN, bearerKey), PASSWORD_RUN, punctPassword), CANDIDATE, looksSecret)
 }
 
-// search and matchAll, not test: the shared `g` regexes must not carry a lastIndex between calls.
+// match, not test: the shared `g` regexes must not carry a lastIndex between calls.
 // Named keys only: this check refuses text rather than masking it, and an unnamed token is too weak a reason.
+// The masks return '#', not the match: maskKeys' later passes read what the earlier ones left.
+/** Every string the secret check flags in the text.
+ * @param {string} text */
+export const secretMatches = (text) => {
+  /** @type {string[]} */
+  const found = text.match(PRIVATE_KEY) ?? []
+  /** @param {string} s */
+  const keep = (s) => (found.push(s), '#')
+  maskVendor(text, keep)
+  maskUrlPasswords(text, keep)
+  maskKeys(text, keep, true)
+  return found
+}
+
 /** @param {string} text */
-export const hasSecret = (text) => text.search(PRIVATE_KEY) >= 0
-  || withoutDeadJwtStarts(text).search(VENDOR) >= 0
-  || maskUrlPasswords(text, () => '#') !== text
-  || maskKeys(text, () => '#', true) !== text
+export const hasSecret = (text) => secretMatches(text).length > 0
+
+/** Every secret shape masked, in the one order hooks/redact.ts and the token filter share. URL passwords go before
+ * vendor shapes: the mod's restore is single-pass, so a tag inside a tag would reach a tool call.
+ * @param {string} text @param {(match: string) => string} mask */
+export const maskSecrets = (text, mask) =>
+  maskKeys(maskVendor(maskUrlPasswords(text.replace(PRIVATE_KEY, (m) => mask(m)), mask), mask), mask)
+
+// ---- email and IP addresses: hooks/redact.ts and the token filter mask them after the secrets
+
+// The address part is optional so a run with none is consumed once. Required, every start in the run rescans
+// it (quadratic); no start is lost, since a later one in the run reaches the same `@` and domain as the first.
+const EMAIL = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24})?/g
+const OCTET = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+const IPV4 = new RegExp(`(?<![0-9.])(?:${OCTET}\\.){3}${OCTET}(?![0-9.])`, 'g')
+const IPV6 = /(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}(?![0-9A-Za-z:])/g
+// The `::` form. Public addresses start 2xxx or 3xxx, which keeps `std::`, `Foo::bar` and times out.
+// shortcut: a first group shorter than 4 digits (`2::1`) is not matched; widen it if one turns up.
+const IPV6_SHORT = /(?<![0-9A-Za-z:])[23][0-9A-Fa-f]{3}(?::[0-9A-Fa-f]{1,4}){0,5}::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![0-9A-Za-z:])/g
+
+// Private, loopback, link-local, CGNAT, multicast, benchmarking and documentation ranges: never a person.
+/** @param {string} ip */
+function isPrivateV4(ip) {
+  const [a = NaN, b = NaN, c = NaN] = ip.split('.').map(Number) // a missing octet is NaN: every comparison is false
+  if (a === 10 || a === 127 || a === 0 || a >= 224) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 169 && b === 254) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  return (a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)
+}
+
+// Addresses that only stand in for a real one (forms, docs, fixtures, noreply): hiding them is noise.
+const EXAMPLE_DOMAIN =
+  /@(?:example\.(?:com|org|net)|examples?\.[a-z]+|test|invalid|localhost|(?:[a-z0-9-]+\.)+local|acme\.com|(?:your)?domain\.com|company\.com|email\.com|mail\.com|foo\.com|bar\.com|sample\.com|placeholder\.[a-z]+)$/i
+// The bare word (up to 4 digits after it), never a longer name that merely starts with one: john.smith@ is a person.
+const EXAMPLE_LOCAL = /^(?:(?:you|your|user|username|name|email|someone|test|example|placeholder|jane|john|alice|bob|teammate|colleague|member|admin)[0-9]{0,4}|first\.last)@/i
+
+/** @param {string} address */
+function allowedEmail(address) {
+  const low = address.toLowerCase()
+  return low.endsWith('@users.noreply.github.com') || low.startsWith('noreply@') || low.startsWith('no-reply@') ||
+    EXAMPLE_DOMAIN.test(low) || EXAMPLE_LOCAL.test(low)
+}
+
+/** Masks personal email addresses and public IP addresses.
+ * @param {string} text @param {(kind: 'EMAIL' | 'IP', match: string) => string} mask */
+export const maskPii = (text, mask) => text
+  .replace(EMAIL, (m, /** @type {string | undefined} */ address) => (!address || allowedEmail(m) ? m : mask('EMAIL', m)))
+  .replace(IPV4, (m) => (isPrivateV4(m) ? m : mask('IP', m)))
+  .replace(IPV6, (m) => (/^(?:fe80:|fc|fd)/i.test(m) ? m : mask('IP', m)))
+  .replace(IPV6_SHORT, (m) => mask('IP', m))

@@ -21,13 +21,14 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "url", "title", "status", "labels"],
+            "required": ["id", "url", "title", "status", "statusCategory", "labels"],
             "properties": {
               "id": { "type": "string" },
               "url": { "type": "string" },
               "title": { "type": "string" },
               "kind": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
               "status": { "type": "string" },
+              "statusCategory": { "type": "string", "enum": ["new", "indeterminate", "done"] },
               "labels": { "type": "array", "items": { "type": "string" } }
             }
           }

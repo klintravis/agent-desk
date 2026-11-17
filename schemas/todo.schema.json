@@ -21,7 +21,7 @@
         "size": { "type": "string" },
         "prio": { "type": ["integer", "null"] },
         "parent": { "type": "string", "pattern": "^T-\\d+$" },
-        "after": { "type": "string", "description": "One todo id that blocks this one: todo next skips it while that todo is open, active or blocked." },
+        "after": { "type": ["array", "string"], "items": { "type": "string" }, "description": "The todo ids that block this one: todo next skips it while any is open, active or blocked. A row from an older kit holds one id as a string." },
         "owner": { "type": "string" },
         "slug": { "type": "string" },
         "why": { "type": "string" },

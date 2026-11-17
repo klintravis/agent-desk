@@ -137,10 +137,170 @@ test('a small saving, or a manual /compact, goes to the summary', async ($, on) 
   expect(seen.length).toBe(2)
 })
 
+test("stamp child gets the calling loop's rank", async ($, on) => {
+  const children: (Record<string, string> | undefined)[] = []
+  const agents = [{ id: 'rk-rev', type: 'agent-desk:reviewer' }, { id: 'rk-lead', type: 'agent-desk:lead' }].map((a) => ({ ...a, description: 'd', status: 'running' }))
+  on('agent.list', () => ({ value: agents }) as never)
+  on('env.get', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('process.run', (_$, e) => (children.push(e.init?.env), { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('tool.call', () => ({ result: { stdout: 'board: posted 0123456789abcdef\n', stderr: '', interrupted: false } }) as never)
+  on('turn.step', async function* (_$, e) { return { turnId: e.turnId, index: e.index, answer: 'beneath', toolUses: [] } as never })
+  const step = async (o: { agentId?: string, model?: unknown, effort?: unknown }) => {
+    const s = $.turn.step({ turnId: 't', index: 0, messageCount: 1, ...o } as never)
+    for (;;) { const c = await s.next(); if (c.done) return c.value }
+  }
+  const post = async (agentId?: string) => {
+    children.length = 0
+    await $.tool.call({ tool: 'Bash', command: 'desk board post note s hi', agentId } as never)
+    return children.map((c) => c?.AGENT_DESK_RANK)
+  }
+  expect([await post('rk-rev'), await post(undefined)]).toEqual([[''], ['']]) // no step yet: empty, never the session's value
+  const r = await step({ agentId: 'rk-rev', model: 'claude-opus-5-5', effort: 'high' })
+  expect([r.answer, r.toolUses]).toEqual(['beneath', []]) // the request still goes out
+  expect([await post('rk-rev'), await post('rk-lead'), await post(undefined)]).toEqual([['opus/high'], [''], ['']]) // another loop's entry is not used
+  await step({ agentId: 'rk-lead', model: 'claude-sonnet-4-6', effort: 'high' })
+  await step({ model: 'claude-opus-5-5', effort: 'xhigh' })
+  expect([await post('rk-rev'), await post('rk-lead'), await post(undefined)]).toEqual([['opus/high'], ['sonnet/high'], ['opus/xhigh']])
+  await step({ agentId: 'rk-rev', model: 'gpt-5', effort: 'high' })
+  expect(await post('rk-rev')).toEqual(['']) // a newer request replaces the entry
+})
+
+test("a validator's wt prove --measured call is stamped validator", async ($, on) => {
+  const children: { argv: readonly string[], env?: Record<string, string> }[] = []
+  on('agent.list', () => ({ value: [{ id: 'va', type: 'agent-desk:validator', description: 'd', status: 'running' }] }) as never)
+  on('env.get', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('process.run', (_$, e) => (children.push({ argv: e.argv, env: e.init?.env }), { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('tool.call', () => ({ result: { stdout: 'board: posted 0123456789abcdef\nmeasured @abcdef1 a: 1 -> 2\n', stderr: '', interrupted: false } }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'desk wt prove s --measured "a: 1 -> 2"', agentId: 'va' } as never)
+  expect(children.map((c) => [c.argv.slice(2, 4), c.env?.AGENT_DESK_AGENT])).toEqual([[['board', 'stamp'], 'validator']])
+})
+
+test('the merge guard child starts only for a command that parses to a push or merge', async ($, on) => {
+  let scripts = 0
+  const ok = { value: { exitCode: 0, stdout: '/desk', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  on('process.run', (_, e) => {
+    if (!e.argv.some((a) => a.endsWith('merge-guard.mjs'))) return ok
+    scripts++
+    return { value: { ...ok.value, stdout: '{}' } }
+  })
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  const started = async (command: string) => {
+    scripts = 0
+    await $.tool.call({ tool: 'Bash', command } as never)
+    return scripts
+  }
+  for (const command of ['git commit -m "merge fix"', 'git stash push', 'git merge-base a b', 'grep -r merge .']) expect([command, await started(command)]).toEqual([command, 0])
+  for (const command of ['git push origin main', 'gh pr merge 5', 'git push origin "unterminated']) expect([command, await started(command)]).toEqual([command, 1])
+})
+
+test("the suite guard denies a repo's check line that came from the one `home --json` call", async ($, on) => {
+  const answer = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => answer(e.argv[2] === 'home' ? JSON.stringify({ home: '/desk', scratch: null, suiteLines: ['make verify-all'] }) : '{}'))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  expect('deny' in (await $.tool.call({ tool: 'Bash', command: 'make verify-all' } as never))).toBe(true)
+  expect('deny' in (await $.tool.call({ tool: 'Bash', command: 'make lint' } as never))).toBe(false)
+})
+
+test("wt merge is denied while a review-type child of the calling loop is pending, running or waiting", async ($, on) => {
+  const answer = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => answer(e.argv[2] === 'home' ? JSON.stringify({ home: '/desk', scratch: null, suiteLines: [] }) : '{}'))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('env.get', () => ({ value: undefined }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  let agents: unknown[] | Error = [], reads = 0
+  on('agent.list', () => {
+    reads++
+    if (agents instanceof Error) throw agents
+    return { value: agents } as never
+  })
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  const call = async (tool: string, command: string, agentId?: string) => {
+    const r = await $.tool.call({ tool, command, agentId } as never)
+    return 'deny' in r ? r.deny : 'ran'
+  }
+  const reviewer = { id: 'rev1', type: 'agent-desk:reviewer', description: 'd', status: 'running', parentId: 'lead1' }
+  const held = 'a reviewer of this loop is still running (reviewer): wait for its report, then merge'
+
+  agents = [reviewer]
+  for (const tool of ['Bash', 'PowerShell', 'Monitor']) expect([tool, await call(tool, 'desk wt merge s', 'lead1')]).toEqual([tool, held])
+  expect(await call('Bash', 'desk wt merge s', 'lead2')).toBe('ran') // another loop's reviewer
+  reads = 0
+  expect(await call('Bash', 'git commit -m "desk wt merge s"', 'lead1')).toBe('ran')
+  expect(reads).toBe(0) // quoted words: the list is not read
+
+  agents = [{ ...reviewer, parentId: undefined, status: 'pending' }]
+  expect(await call('Bash', 'desk wt merge --ready')).toBe(held) // the main loop's own child
+
+  const lead = { id: 'lead1', type: 'agent-desk:lead', description: 'd', status: 'running' }
+  agents = [lead, reviewer]
+  expect(await call('Bash', 'desk wt merge --ready')).toBe(held) // a lead's reviewer holds the main loop
+  agents = [lead, { ...reviewer, status: 'completed' }]
+  expect(await call('Bash', 'desk wt merge --ready')).toBe('ran')
+
+  agents = [{ ...reviewer, status: 'waiting' }] // on its own background check
+  expect(await call('Bash', 'desk wt merge s', 'lead1')).toBe(held)
+
+  agents = [{ ...reviewer, status: 'completed' }]
+  for (const tool of ['Bash', 'PowerShell', 'Monitor']) expect([tool, await call(tool, 'desk wt merge s', 'lead1')]).toEqual([tool, 'ran'])
+  agents = []
+  expect(await call('Bash', 'desk wt merge s', 'lead1')).toBe('ran')
+  agents = new Error('agent list failed')
+  for (const tool of ['Bash', 'PowerShell', 'Monitor']) expect([tool, await call(tool, 'desk wt merge s', 'lead1')]).toEqual([tool, 'ran'])
+})
+
 test('a second auto compaction after a prune falls back to the summary', async ($, on) => {
   const seen: SessionCompactInput[] = []
   engine(on, seen)
   const once = await $.session.compact({ trigger: 'auto', messages: transcript() })
   await $.session.compact({ trigger: 'auto', messages: once.messages ?? [] })
   expect(seen.length).toBe(1)
+})
+
+test('an agent-desk spawn below its tier from `home --json` is denied in a desk and not outside one', async ($, on) => {
+  let inDesk = true, reads = 0
+  const answer = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => (e.argv[2] === 'home' ? (inDesk ? answer(0, JSON.stringify({ home: '/desk', scratch: null, suiteLines: [], tiers: { lead: 'opus/medium' } })) : answer(1, '')) : answer(0, '{}')))
+  on('fs.read', (_$, e) => (e.path.replace(/\\/g, '/').endsWith('/agents/lead.md') ? (reads++, { value: '---\nname: lead\nmodel: sonnet\neffort: medium\n---\n' }) : { value: '' }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  const spawn = async (input: object) => {
+    const r = await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'p', ...input } as never)
+    return ('deny' in r ? r.deny : undefined) ?? 'ran'
+  }
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  expect(await spawn({ subagent_type: 'agent-desk:lead', model: 'sonnet' })).toBe('agent-desk: lead runs at opus/medium in this desk\'s settings and this spawn is sonnet/medium: pass model "opus" and effort "medium"')
+  expect((await spawn({ subagent_type: 'agent-desk:lead' })).startsWith('agent-desk: lead runs at opus/medium')).toBe(true) // sonnet from the agent file
+  expect(await spawn({ subagent_type: 'agent-desk:lead', model: 'opus' })).toBe('ran')
+  expect(await spawn({ subagent_type: 'Explore', model: 'haiku' })).toBe('ran')
+  expect(reads).toBe(1) // the agent file once per type
+
+  inDesk = false
+  reads = 0
+  await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: false })
+  expect(await spawn({ subagent_type: 'agent-desk:lead', model: 'haiku', effort: 'low' })).toBe('ran')
+  expect(reads).toBe(0)
 })

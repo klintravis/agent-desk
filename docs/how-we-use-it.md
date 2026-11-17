@@ -49,8 +49,8 @@ Start the planner first. The developer's kickoff then finds briefs already marke
    `desk status --watch` rather than stopping.
 2. **Developer.** Kickoff shows you a plan of 3-6 todos: what runs in parallel and what waits. After
    your go, it starts one lead per todo (`desk todo start`, `desk wt new`). Each lead implements,
-   gets a fresh review, fixes, and merges its own branch after a MERGE verdict. The developer starts
-   the next ready todo as a slot frees, and runs `desk wt merge --ready` for anything left.
+   gets a fresh review, fixes, and stops at a MERGE verdict. The developer starts
+   the next ready todo as a slot frees, and runs `desk wt merge --ready` when the wave's leads are done.
 3. **Monitor.** It audits every event line: a verdict while reviewers still run, a
    `MERGE @X carried from @Y` whose patches changed, a model below the task's setting, a stale
    claim, red CI, a new owner todo. Each finding goes to the session that owns the work as a

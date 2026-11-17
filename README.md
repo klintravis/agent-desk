@@ -20,6 +20,8 @@ Every change happens in its own git worktree. Merges go through a gate: CI green
 `MERGE @<head sha>` on the board. The same skills, agents and session context are set up for
 **Claude Code** and **GitHub Copilot** from one source.
 
+Security: how to report a vulnerability is in [SECURITY.md](SECURITY.md); the threat model, what leaves your machine and the known limits are in [docs/security.md](docs/security.md).
+
 It ships in two parts that share one version number:
 
 - **`desk` CLI**: Node 20+, no dependencies. Status, todos, the board, worktrees, streams, init and
@@ -43,7 +45,7 @@ flowchart LR
 
 | | |
 |---|---|
-| **Parallel leads** | The `lead` agent takes one started todo through the pipeline with nested agents to a MERGE verdict, then merges its own branch. `desk stream` runs the same pipeline headless. |
+| **Parallel leads** | The `lead` agent takes one started todo through the pipeline with nested agents to a MERGE verdict and stops there; the main session merges the wave with `desk wt merge --ready`. `desk stream` runs the same pipeline headless and merges its own branch. |
 | **Merge gate** | `desk wt merge` needs green CI and a `MERGE @<head sha>` verdict on the board. It fast-forwards only, or opens a PR in a `merge: "review"` repo. |
 | **Desk pane** | Sessions, todos, owner decisions and meters in one view, in Claude Code and in the VS Code extension. `/desk` opens it. |
 | **Owner decisions** | Choices only you make wait as todos with options and a reason. `/decide` or `desk decide` records each answer as a ruling. |
@@ -57,7 +59,7 @@ flowchart LR
 
    ```sh
    mkdir desk && cd desk
-   npx github:klintravis/agent-desk#v0.13.0 init --repo app=../app --repo api=../api --repo notes=../notes
+   npx github:klintravis/agent-desk#v0.15.0 init --repo app=../app --repo api=../api --repo notes=../notes
    ```
 
    Review `desk.config.json`: install, build and check commands per repo (filled from each repo's
@@ -76,7 +78,7 @@ flowchart LR
 
    ```sh
    desk wt finish first                # diff guard, push, then the repo check while waiting for CI
-   desk board post verdict first "MERGE @<head sha> by <model>/<effort>"   # after a clean review
+   # a reviewer or verifier posts "MERGE @<head sha> by <model>/<effort>" after a clean review
    desk wt merge first                 # push to origin, ff-only merge, todos closed, worktree removed
                                        # (merge: "review": opens a PR; re-run after a person merges)
    desk status
@@ -85,7 +87,7 @@ flowchart LR
 For the Claude Code plugin:
 
 ```text
-/plugin marketplace add klintravis/agent-desk
+/plugin marketplace add klintravis/agent-desk#v0.15.0
 /plugin install agent-desk@agent-desk
 ```
 
@@ -102,8 +104,9 @@ Requirements, the shim, PowerShell and cmd, and the VS Code extension are in [In
 - [Settings](docs/settings.md): user settings and environment variables.
 - [Config](docs/config.md): `desk.config.json`, many repos, local repos and plain folders.
 - [The kit](docs/kit.md): what ships (skills, agents, mod) and how behaviour is specified.
-- [MCP contract](docs/mcp-contract.md): the tracker, wiki and comms tools, and how to build and test an adapter.
+- [MCP contract](docs/mcp-contract.md): the tracker, wiki and comms tools (comms signs people in through your identity provider, with no shared tokens), and how to build and test an adapter.
 - [Hosts](docs/hosts.md): Claude Code, GitHub Copilot, VS Code settings.
+- [Security](docs/security.md): what the kit protects, what leaves your machine, hardening, and what is still open.
 - [Upgrade and releases](docs/upgrade.md): versioning, upgrading a desk, releasing.
 
 ## License

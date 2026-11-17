@@ -5,7 +5,7 @@ const TONE = { personal: 'info', team: 'warn' }; // kit and unset stay muted
 const NO_USER = 'AGENT_DESK_SETTINGS is empty: no personal file';
 const SHARED = 'Team writes desk.config.json and .claude/settings.json. Both are committed and shared with everyone on the repo.';
 
-const sectionOf = (key, k) => (Object.hasOwn(k, 'floor') ? 'tasks' : key === 'leads' || key === 'mergeWip' ? 'leads' : 'cache');
+const sectionOf = (key, k) => (Object.hasOwn(k, 'floor') ? 'tasks' : ['leads', 'mergeWip', 'tokenFilter', 'decidePrompt'].includes(key) ? 'leads' : 'cache');
 const fact = (v) => (Array.isArray(v) ? v.join(', ') : v && typeof v === 'object' ? Object.entries(v).map(([a, b]) => `${a}: ${b}`).join('; ') : String(v));
 
 function mount(root, api) {
@@ -70,15 +70,17 @@ function mount(root, api) {
     thead.append(head);
     t.append(thead, body);
     for (const [key, k] of entries) {
+      const lock = off || (k.userOnly === true && scope() === 'team'); // a personal-only key is never written to the team files
       const reset = button('Reset', 'choice', () => { if (!busy) send({ type: 'reset', key, team: scope() === 'team' }, `reset:${key}`); }, `Reset ${key}`);
-      reset.disabled = off;
+      reset.disabled = lock;
       ctl.set(`reset:${key}`, reset);
       const tr = el('tr', 'setting');
-      const cells = [el('span', 'key', key), control(key, k, off), el('span', `pill${TONE[k.source] ? ` t-${TONE[k.source]}` : ''}`, k.source), k.floor != null && el('span', 'floor', k.floor), reset];
+      const cells = [el('span', 'key', key), control(key, k, lock), el('span', `pill${TONE[k.source] ? ` t-${TONE[k.source]}` : ''}`, k.source), k.floor != null && el('span', 'floor', k.floor), reset];
       cols.forEach((name, i) => {
         const td = el('td');
         td.setAttribute('data-label', name);
         if (cells[i]) td.append(cells[i]);
+        if (i === 1 && lock && !off) td.append(el('span', 'note', 'personal only'));
         tr.append(td);
       });
       body.append(tr);

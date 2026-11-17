@@ -62,13 +62,15 @@ const MAX = { id: 32, slug: 256, ruling: 2000, row: 40, rows: 500 };
 const str = (v, max) => typeof v === 'string' && v.length <= max;
 let recording = false;
 
-// The webview is untrusted: only these four shapes act, and every id, slug and URL comes from the host's own status.
-// Returns null (not one of the four messages), { did: 'refresh' | 'recorded' | 'opened' | 'copied' } or { error } for the view to show: a decide, openPr or copySlug always answers, so the view unlocks.
+// The webview is untrusted: only these five shapes act, and every id, slug and URL comes from the host's own status.
+// Returns null (not one of the five messages), { did: 'refresh' | 'agentsOpen' | 'recorded' | 'opened' | 'copied' } or { error } for the view to show: a decide, openPr or copySlug always answers, so the view unlocks.
 async function onMessage(msg, { status, desk, openExternal, clipboard }) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
   switch (msg.type) {
     case 'refresh':
       return { did: 'refresh' };
+    case 'agentsOpen':
+      return typeof msg.open === 'boolean' ? { did: 'agentsOpen', open: msg.open } : null;
     case 'decide': {
       const { id, ruling, rows } = msg;
       // Rows, when sent, win over the ruling: the CLI re-checks every row against the preview; these caps keep one argv element sane.
@@ -111,7 +113,7 @@ function parseSettings(stdout) {
   return s;
 }
 
-// Same rule as checkValue in lib/config.mjs (not imported: it holds when the desk's kit cannot load); the CLI checks again.
+// Same rule as checkValue in lib/settings.mjs (not imported: it holds when the desk's kit cannot load); the CLI checks again.
 const allowedValue = (allowed, v) => Array.isArray(allowed)
   ? allowed.includes(v)
   : !!allowed && Number.isInteger(v) && v >= allowed.min && (allowed.max === undefined || v <= allowed.max);

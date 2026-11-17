@@ -76,7 +76,9 @@ export function viewModel(s) {
     item('warn', 'PRs have unresolved threads', asked.filter((r) => r.tone !== 'err').length, 'PR has unresolved threads'),
     item('warn', 'overlapping files', files.length, 'overlapping file'),
   ].filter((i) => i.count);
-  const sessions = s.sessions && { rows: s.sessions.slice(0, SESSIONS).map((x) => ({ id: x.session, title: x.title || x.session, agents: x.agents.length })), more: Math.max(0, s.sessions.length - SESSIONS) };
+  const mins = (/** @type {string} */ t) => { const m = Math.round((Date.parse(s.at) - Date.parse(t)) / 60000); return m < 120 ? `${m}m` : `${Math.round(m / 60)}h`; };
+  const stateOf = (/** @type {NonNullable<DeskStatus['sessions']>[number]} */ x) => (x.waiting ? `waiting ${mins(x.waiting.at)}: ${x.waiting.type === 'idle_prompt' ? 'finished, no input' : 'permission prompt'}` : x.idle !== undefined ? `idle ${x.idle ? mins(x.idle) : 'since before midnight'}` : undefined);
+  const sessions = s.sessions && { rows: s.sessions.slice(0, SESSIONS).map((x) => ({ id: x.session, title: x.title || x.session, agents: x.agents.length, ...(stateOf(x) ? { state: stateOf(x), tone: /** @type {Tone} */ ('warn') } : {}) })), more: Math.max(0, s.sessions.length - SESSIONS) };
   /** @type {Map<string, NonNullable<DeskStatus['todos']>>} */
   const byArea = new Map();
   for (const x of s.todos ?? []) { const a = String(x.area ?? 'other'); byArea.set(a, [...(byArea.get(a) ?? []), x]); }

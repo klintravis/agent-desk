@@ -25,9 +25,12 @@ function activate(context) {
   let desk = null, latest = null, failure = null, watcher = null, settling, lastPlain = 0;
   let view = null, held = [], sectionOnLoad = null;
   let panel = null, panelHeld = []; // the editor tab: the same page, the same posts, one at most
-  let agentWatchers = [], watchedDirs = '', agentTimer;
+  let agentWatchers = [], watchedDirs = '', agentTimer, tokensMs = 0;
+  let running = false, wanted = false, lastEnd = 0, lastMs = 0, lastTrigger = 0, latestAt = 0, posted = null; // posted: the last model sent, without asOf
+  const agentsBy = new WeakMap(); // webview -> whether its Agents section is open
   const post = (msg) => { for (const t of [view, panel]) void t?.webview.postMessage(msg); };
   const anyVisible = () => !!(view?.visible || panel?.visible);
+  const agentsWanted = (visibleOnly) => [view, panel].some((t) => t && (!visibleOnly || t.visible) && agentsBy.get(t.webview));
   // The item shows before the view is ever opened (a webview view's badge cannot); it is hidden until a status of a desk arrives.
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
   bar.command = 'agentDesk.desk.focus';
@@ -44,10 +47,14 @@ function activate(context) {
     if (latest) bar.show(); else bar.hide();
   };
   // With a status drawn the failure is only stale news; without one it is the error.
-  const postFailure = () => post({ type: 'error', text: failure, ...(latest && { stale: true }) });
-  function show() {
+  const postFailure = () => { posted = null; post({ type: 'error', text: failure, ...(latest && { stale: true }) }); }; // only a status clears the page's error
+  // force: a page load needs the model whatever was posted before.
+  function show(force = false) {
     badge();
-    if (latest) post({ type: 'status', model: latest.model });
+    if (latest) {
+      const key = JSON.stringify({ ...latest.model, asOf: undefined });
+      if (force || key !== posted) { posted = key; post({ type: 'status', model: latest.model }); }
+    }
     if (failure) postFailure();
   }
 
@@ -55,25 +62,36 @@ function activate(context) {
   const refresh = singleFlight(async (cached = false) => {
     if (!desk) return;
     const home = desk;
-    if (!cached) lastPlain = Date.now();
+    const start = Date.now();
+    if (!cached) lastPlain = start;
+    running = true;
+    wanted = false; // this run reads the files after any trigger so far, so it covers them
+    clearTimeout(settling);
     try {
       const status = parseStatus(await vscode.window.withProgress({ location: { viewId: 'agentDesk.desk' } }, () => run(home, ['status', ...(cached ? ['--cached'] : []), '--json'])));
       if (!viewModel) await loaded; // only the first status waits; later ones stay as quick as a plain call
-      if (home === desk) { latest = { desk: home, status, model: viewModel(status) }; failure = null; show(); void refreshAgents(); }
+      if (home === desk) { latest = { desk: home, status, model: viewModel(status) }; latestAt = Date.now(); failure = null; show(); void refreshAgents(); }
     } catch (e) {
       if (home === desk) { failure = e.message; postFailure(); } // the view keeps its last cards under it
+    } finally {
+      running = false;
+      lastEnd = Date.now();
+      lastMs = lastEnd - start;
+      if (wanted) arm(); // triggers that came during the run get one run, a full floor after it
     }
   }, (a, b) => a && b);
 
-  // The agent graph: one `desk tokens 1 --json` run, visible view only, one at a time (a request meanwhile makes one more run).
+  // The agent graph: one `desk tokens 1 --json` run, only while a visible page has Agents open, one at a time (a request meanwhile makes one more run).
   const refreshAgents = singleFlight(async () => {
-    if (!desk || !anyVisible()) return;
+    if (!desk || !agentsWanted(true)) return;
     const home = desk;
     try {
       await graphLoaded;
+      const start = Date.now();
       const rows = JSON.parse(await run(home, ['tokens', '1', '--json']));
+      tokensMs = Date.now() - start;
       const sessions = agentGraph(rows);
-      if (home !== desk) return;
+      if (home !== desk || !agentsWanted(false)) return;
       post({ type: 'agents', sessions });
       const shown = new Set(sessions.map((s) => s.session));
       watchAgents(rows.filter((r) => r.agent === 'main' && shown.has(r.session) && r.subagentsDir).map((r) => r.subagentsDir));
@@ -87,7 +105,7 @@ function activate(context) {
     if (key === watchedDirs) return;
     stopAgents();
     watchedDirs = key;
-    const onFile = () => { agentTimer ??= setTimeout(() => { agentTimer = undefined; void refreshAgents(); }, AGENT_THROTTLE); };
+    const onFile = () => { agentTimer ??= setTimeout(() => { agentTimer = undefined; void refreshAgents(); }, Math.max(AGENT_THROTTLE, 3 * tokensMs)); };
     agentWatchers = dirs.map((dir) => {
       const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.{meta.json,jsonl}'));
       w.onDidChange(onFile);
@@ -105,9 +123,17 @@ function activate(context) {
     watchedDirs = '';
   }
 
-  function settled() {
+  // The settle floor: SETTLE after the last trigger and max(SETTLE, last run's duration) after the last run ended.
+  // The timer never fires into singleFlight's queue: during a run it waits, and the run's end arms it again.
+  function arm() {
     clearTimeout(settling);
-    settling = setTimeout(() => void refresh(true), SETTLE);
+    const at = Math.max(lastTrigger + SETTLE, lastEnd + Math.max(SETTLE, lastMs));
+    settling = setTimeout(() => { if (running) return; void refresh(true); }, Math.max(0, at - Date.now()));
+  }
+  function settled() {
+    lastTrigger = Date.now();
+    wanted = true;
+    if (!running) arm();
   }
 
   function watchDesk() {
@@ -120,18 +146,23 @@ function activate(context) {
   }
 
   // onMessage is the trust boundary; this only answers. The view locks its buttons during a decide until it hears back.
-  async function receive(msg) {
+  async function receive(msg, w) {
     try {
       const r = await onMessage(msg, { status: latest?.status, desk: latest?.desk, openExternal: (url) => vscode.env.openExternal(vscode.Uri.parse(url)), clipboard: (text) => vscode.env.clipboard.writeText(text) });
-      if (r?.error) post({ type: 'error', text: r.error });
+      if (r?.error) { posted = null; post({ type: 'error', text: r.error }); }
       if (r?.did === 'copied') vscode.window.setStatusBarMessage(`Copied ${r.slug}`, 2000);
-      if (r?.did === 'refresh') {
-        show();
-        void refreshAgents();
-        if (sectionOnLoad) { post({ type: 'section', id: sectionOnLoad }); sectionOnLoad = null; }
+      if (r?.did === 'agentsOpen') {
+        agentsBy.set(w, r.open);
+        if (r.open) void refreshAgents(); else dropAgents();
       }
-      if (r?.did === 'refresh' || r?.did === 'recorded') void refresh(true);
+      if (r?.did === 'refresh') {
+        show(true);
+        if (sectionOnLoad) { post({ type: 'section', id: sectionOnLoad }); sectionOnLoad = null; }
+        if (!running && Date.now() - latestAt > SETTLE) settled();
+      }
+      if (r?.did === 'recorded') settled();
     } catch (e) {
+      posted = null;
       post({ type: 'error', text: e.message });
     }
   }
@@ -151,8 +182,9 @@ function activate(context) {
     const uri = (file) => w.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, file));
     w.options = webviewOptions();
     w.html = page({ nonce: nonce(), cspSource: w.cspSource, scriptUri: uri('webview.js'), styleUri: uri('webview.css') });
-    return w.onDidReceiveMessage(receive);
+    return w.onDidReceiveMessage((msg) => receive(msg, w));
   }
+  const dropAgents = () => { if (!agentsWanted(false)) stopAgents(); };
   const refreshWhenShown = (t) => () => { if (t.visible && Date.now() - lastPlain >= EVERY) void refresh(); };
 
   const provider = {
@@ -162,7 +194,7 @@ function activate(context) {
       held = [
         setUpPage(v.webview),
         v.onDidChangeVisibility(refreshWhenShown(v)),
-        v.onDidDispose(() => { if (view === v) view = null; }),
+        v.onDidDispose(() => { if (view === v) { view = null; dropAgents(); } }),
       ];
       badge();
     },
@@ -175,7 +207,7 @@ function activate(context) {
     panelHeld = [
       setUpPage(p.webview),
       p.onDidChangeViewState(refreshWhenShown(p)),
-      p.onDidDispose(() => { for (const d of panelHeld) d.dispose(); panelHeld = []; if (panel === p) panel = null; }),
+      p.onDidDispose(() => { for (const d of panelHeld) d.dispose(); panelHeld = []; if (panel === p) { panel = null; dropAgents(); } }),
     ];
   }
 
@@ -205,6 +237,7 @@ function activate(context) {
     desk = findDesk((vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath));
     latest = null;
     failure = null;
+    posted = null;
     stopAgents();
     post({ type: 'status', model: null }); // the view shows loading, not the old desk's cards
     badge();
@@ -228,7 +261,11 @@ function activate(context) {
       args.push('--with', addons.join(','));
       const where = await vscode.window.showInputBox({ prompt: 'Comms folder, or an http(s) URL (empty: ../comms)' });
       if (where === undefined) return;
-      if (where) args.push(/^https?:\/\//.test(where) ? '--comms-url' : '--comms-root', where);
+      if (/^https?:\/\//.test(where)) {
+        const channel = await vscode.window.showInputBox({ prompt: 'Comms channel name' });
+        if (!channel) return;
+        args.push('--comms-url', where, '--comms-channel', channel);
+      } else if (where) args.push('--comms-root', where);
     }
     try {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Setting up the desk' }, async () => {
@@ -245,7 +282,7 @@ function activate(context) {
   const timer = setInterval(() => void refresh(!anyVisible()), EVERY);
   context.subscriptions.push(
     bar,
-    { dispose: () => { clearInterval(timer); clearTimeout(settling); watcher?.dispose(); stopAgents(); for (const d of held) d.dispose(); panel?.dispose(); } },
+    { dispose: () => { clearInterval(timer); wanted = false; clearTimeout(settling); watcher?.dispose(); stopAgents(); for (const d of held) d.dispose(); panel?.dispose(); } },
     vscode.window.registerWebviewViewProvider('agentDesk.desk', provider),
     vscode.commands.registerCommand('agentDesk.refresh', () => refresh()),
     vscode.commands.registerCommand('agentDesk.decide', decide),

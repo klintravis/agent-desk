@@ -24,6 +24,7 @@ The vendored `skills/thermo-nuclear-code-quality-review/` (Cursor's thermos plug
 | `skills/untangle/SKILL.md`, `scripts/untangle.mjs` (idea from `untangle-codebase`; written from scratch, no text copied) | caldoai/skills, github.com/caldoai/skills | Copyright (c) 2026 Maze |
 | `skills/frontend-craft/review.md` (copy tells, condensed from `skills/taste-skill/references/copy-tells.md` at commit `f6b76575f949707b4e3c37cd86cb44b0b98643e8`) | Taste Skill, github.com/Leonxlnx/taste-skill | Copyright (c) 2026 Leonxlnx |
 | `skills/frontend-craft/*` (idea from Unslop, github.com/heydamir/unslop, CC-BY-4.0, Damir Sokolovsky; written from scratch, no text copied) | Unslop | Damir Sokolovsky (@heydamir) |
+| `scripts/token-filter.mjs`, `lib/tokenfilter.mjs` (idea for the Bash output filter; written from scratch, no code ported) | RTK, github.com/rtk-ai/rtk (Apache-2.0) | Copyright the RTK authors |
 
 The MIT license, as it applies to each port above:
 

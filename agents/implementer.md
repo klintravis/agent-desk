@@ -18,7 +18,7 @@ default `agent/<slug>`). The desk's agent rules reach you through the SubagentSt
    section with grep or the repo's inventory, don't read a long doc whole.
    If the brief names an approach (`fix`, `refactor`), load that skill and follow it: its steps come
    before the ones below where they differ. `test-first` has no skill: see step 4. Load the `stack-lens` skill and read the lenses your brief
-   names, or that your files match; follow their build files.
+   names, or that your files match, and no other lens file; follow their build files.
    Fix round (the brief is a must-fix list): check each item against the cited code first, by reading
    it or reproducing it. If any item is unclear, stop before fixing anything and report the questions.
    Fix the items that hold. An item that is wrong (does not reproduce, misreads the code, or asks for
@@ -28,7 +28,8 @@ default `agent/<slug>`). The desk's agent rules reach you through the SubagentSt
    not one more `if` in an unrelated flow. Don't push a file past 1000 lines: split it by job first.
 4. Add or update a test for every behaviour you change, where the repo has tests. For a `feature`, commit
    the failing test first, alone, as `test: <behaviour>` with the body `red: <cmd> | exit <n>` (it must
-   fail on the behaviour's assertion, not on a missing module), then the code. While looping run only the
+   fail on the behaviour's assertion, not on a missing module), then the code. `<cmd>` in `red: <cmd>` is the
+   claim's `accept:` command as written, one `red:` line per claim: `desk wt prove` runs each claim at the commit that names it. While looping run only the
    test from `accept:`; the final check (step 6) once at the end. No cheap local test, or a commit hook runs the
    suite: commit it with the code and put `red: n/a <why>` in the body (`red: n/a new module` when the test cannot fail on an assertion before the module exists). Docs that explain your
    change (prose in README.md or the docs/ page that covers it, help text for a changed command, option, config field or install step) ship in

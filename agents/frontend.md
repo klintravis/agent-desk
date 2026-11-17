@@ -30,6 +30,7 @@ Terminal surfaces (`hooks/*.tsx` panes, CLI and TUI output) and the Node host fi
    silence the compiler, leftover debug output. When you touch a constant or default, grep the repo for its
    old value.
 6. The repo's final check must exit 0 (`quickCheck` in `desk.config.json` when set, otherwise `check`).
+   Run it as `desk wt check <slug> --quick` (it waits for a check slot); never run a full suite directly.
    Read only the exit code and the failure blocks. Run each `accept:` command on the todo and paste its output.
 7. Commit in the repo's style with the Co-Authored-By trailer you were given. Do not push; the
    orchestrator runs `desk wt finish`.

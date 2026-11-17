@@ -41,6 +41,7 @@ export function reviewOf(p) {
 /** @type {readonly Look[]} */
 export const LOOK = [
   { word: 'CI failed', tone: 'err', group: 'action', phrase: 'CI failed', one: 'CI failed' },
+  { word: 'check failed', tone: 'err', group: 'action', phrase: 'check failed', one: 'check failed' },
   { word: 'fixes needed', tone: 'err', group: 'action', phrase: 'fixes needed', one: 'fixes needed' },
   { word: 'CI unknown', tone: 'warn', group: 'action', phrase: 'CI unknown', one: 'CI unknown' },
   { word: 'no CI yet', tone: 'warn', group: 'action', phrase: 'no CI run', one: 'no CI run' },
@@ -48,6 +49,10 @@ export const LOOK = [
   { word: 'rebase', tone: 'warn', group: 'action', phrase: 'to rebase', one: 'to rebase' },
   { word: 'not pushed', tone: 'warn', group: 'action', phrase: 'not pushed', one: 'not pushed' },
   { word: 'needs review', tone: 'warn', group: 'action', phrase: 'need review', one: 'needs review' },
+  { word: 'check stopped', tone: 'warn', group: 'action', phrase: 'check stopped', one: 'check stopped' },
+  { word: 'not checked', tone: 'warn', group: 'action', phrase: 'not checked', one: 'not checked' },
+  { word: 'not proved', tone: 'warn', group: 'action', phrase: 'not proved', one: 'not proved' },
+  { word: 'held', tone: 'warn', group: 'action', phrase: 'held', one: 'held' },
   { word: 'ready', tone: 'ok', group: 'ready', phrase: 'ready to merge', one: 'ready to merge' },
   { word: 'CI running', tone: 'info', group: 'progress', phrase: '', one: '' },
 ]

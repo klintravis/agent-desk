@@ -1,5 +1,6 @@
 import type { EngineInterface as Engine, On, PromptContextBlock } from 'claude-code'
-import { maskKeys, maskUrlPasswords, maskVendor, PRIVATE_KEY } from './secretpatterns.mjs'
+import { ROLE_TOOLS } from './roletools.mjs'
+import { maskPii, maskSecrets } from './secretpatterns.mjs'
 
 // Secret redaction, ported from secret-redactor (MIT, see THIRD-PARTY.md) with its defaults fixed
 // and its options dropped. Secrets, email addresses and public IP addresses are swapped for a stable
@@ -39,55 +40,9 @@ export function restore(text: string): string {
 
 // ---- secrets
 
-function scrubSecrets(text: string): string {
-  const hide = (m: string) => mint('SECRET', m)
-  // URL passwords before vendor shapes: restore is single-pass, so a tag inside a tag would reach a tool call.
-  return maskKeys(maskVendor(maskUrlPasswords(text.replace(PRIVATE_KEY, hide), hide), hide), hide)
-}
-
-// ---- email and IP addresses
-
-// The address part is optional so a run with none is consumed once. Required, every start in the run rescans
-// it (quadratic); no start is lost, since a later one in the run reaches the same `@` and domain as the first.
-const EMAIL = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24})?/g
-const OCTET = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
-const IPV4 = new RegExp(`(?<![0-9.])(?:${OCTET}\\.){3}${OCTET}(?![0-9.])`, 'g')
-const IPV6 = /(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}(?![0-9A-Za-z:])/g
-// The `::` form. Public addresses start 2xxx or 3xxx, which keeps `std::`, `Foo::bar` and times out.
-// shortcut: a first group shorter than 4 digits (`2::1`) is not matched; widen it if one turns up.
-const IPV6_SHORT = /(?<![0-9A-Za-z:])[23][0-9A-Fa-f]{3}(?::[0-9A-Fa-f]{1,4}){0,5}::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?(?![0-9A-Za-z:])/g
-
-// Private, loopback, link-local, CGNAT, multicast, benchmarking and documentation ranges: never a person.
-function isPrivateV4(ip: string): boolean {
-  const [a = NaN, b = NaN, c = NaN] = ip.split('.').map(Number) // a missing octet is NaN: every comparison is false, as undefined was
-  if (a === 10 || a === 127 || a === 0 || a >= 224) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 169 && b === 254) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a === 198 && (b === 18 || b === 19)) return true
-  return (a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)
-}
-
-// Addresses that only stand in for a real one (forms, docs, fixtures, noreply): hiding them is noise.
-const EXAMPLE_DOMAIN =
-  /@(?:example\.(?:com|org|net)|examples?\.[a-z]+|test|invalid|localhost|(?:[a-z0-9-]+\.)+local|acme\.com|(?:your)?domain\.com|company\.com|email\.com|mail\.com|foo\.com|bar\.com|sample\.com|placeholder\.[a-z]+)$/i
-// The bare word (up to 4 digits after it), never a longer name that merely starts with one: john.smith@ is a person.
-const EXAMPLE_LOCAL = /^(?:(?:you|your|user|username|name|email|someone|test|example|placeholder|jane|john|alice|bob|teammate|colleague|member|admin)[0-9]{0,4}|first\.last)@/i
-
-function allowedEmail(address: string): boolean {
-  const low = address.toLowerCase()
-  return low.endsWith('@users.noreply.github.com') || low.startsWith('noreply@') || low.startsWith('no-reply@') ||
-    EXAMPLE_DOMAIN.test(low) || EXAMPLE_LOCAL.test(low)
-}
-
-export function scrubPii(text: string): string {
-  return text
-    .replace(EMAIL, (m, address?: string) => (!address || allowedEmail(m) ? m : mint('EMAIL', m)))
-    .replace(IPV4, (m) => (isPrivateV4(m) ? m : mint('IP', m)))
-    .replace(IPV6, (m) => (/^(?:fe80:|fc|fd)/i.test(m) ? m : mint('IP', m)))
-    .replace(IPV6_SHORT, (m) => mint('IP', m))
-}
+// The shapes live in secretpatterns.mjs, shared with the token filter, which masks the same text the same way.
+const scrubSecrets = (text: string) => maskSecrets(text, (m) => mint('SECRET', m))
+export const scrubPii = (text: string) => maskPii(text, mint)
 
 export const scrub = (text: string) => scrubPii(scrubSecrets(text))
 
@@ -123,6 +78,8 @@ const scrubAll = (v: unknown) => walk(v, scrub, withhold)
 // These tools carry the model's own words to another model, to the user or off the machine (a search query, a
 // fetched URL): a placeholder there stays a placeholder.
 const NO_RESTORE = new Set(['Agent', 'SendMessage', 'SubagentHandback', 'AskUserQuestion', 'WebSearch', 'WebFetch'])
+// A role tool arrives bare or as `mcp__<server>__<tool>`.
+const noRestore = (tool: string) => NO_RESTORE.has(tool) || ROLE_TOOLS.has(tool.replace(/^.*__/, ''))
 
 // A cosmetic notification must never change what the model gets: its failure is swallowed.
 const quietly = (fn: () => unknown) => { Promise.resolve().then(fn).catch(() => {}) }
@@ -140,7 +97,7 @@ export function redactPrompt($: Engine, text: string): string {
 export function registerRedact(on: On) {
   // What a tool reads back is where a secret usually arrives (`cat .env`, a config, an API answer).
   on('tool.call', async ($, e, next) => {
-    const r = await next(NO_RESTORE.has(e.tool) ? e : (walk({ ...e }, restore, keep) as typeof e))
+    const r = await next(noRestore(e.tool) ? e : (walk({ ...e }, restore, keep) as typeof e))
     if (r.deny !== undefined) return { deny: scrub(r.deny) }
     const before = hidden
     const result = scrubAll(r.result)

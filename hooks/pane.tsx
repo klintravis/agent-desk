@@ -18,9 +18,17 @@ export const LOOK_EVERY = 2_000 // three stats; a change runs `status --cached`,
 // A declaration, not an arrow: the engine follows $ across a call only into a function declaration.
 function desk($: Engine) { return `${$.plugin.root}/bin/desk.mjs` }
 let home = ''
-// `desk home` exits 0 only inside a desk (DESK_HOME, or desk.config.json at or above the session's folder).
-export async function inDesk($: Engine) {
-  return $.process.run(['node', desk($), 'home'], { timeoutMs: 15_000 }).then((p) => { home = p.stdout.trim(); return p.exitCode === 0 }, () => false)
+// `desk home --json` exits 0 only inside a desk (DESK_HOME, or desk.config.json at or above the session's folder), and then names the desk, its scratch folder and the repos' check lines.
+// Output that is not JSON on exit 0 is a desk with no scratch and no lines; null is no desk.
+export async function inDesk($: Engine): Promise<{ scratch: string, suiteLines: string[], tiers: Record<string, string> | null } | null> {
+  return $.process.run(['node', desk($), 'home', '--json'], { timeoutMs: 15_000 }).then((p) => {
+    if (p.exitCode !== 0) return null
+    let a: { home?: unknown, scratch?: unknown, suiteLines?: unknown, tiers?: unknown } = {}
+    try { a = JSON.parse(p.stdout) } catch {}
+    home = typeof a.home === 'string' ? a.home : ''
+    const t = a.tiers, tiers = typeof t === 'object' && t !== null && !Array.isArray(t) && Object.values(t).every((v) => typeof v === 'string') ? t as Record<string, string> : null
+    return { scratch: typeof a.scratch === 'string' ? a.scratch : '', suiteLines: Array.isArray(a.suiteLines) ? a.suiteLines.filter((l): l is string => typeof l === 'string') : [], tiers }
+  }, () => null)
 }
 const status = atom({ plugin: 'agent-desk', key: 'status' } as const, null, { shape: 'status-4' })
 const err = atom({ plugin: 'agent-desk', key: 'err' } as const, '', { shape: 'err-1' })
@@ -128,17 +136,24 @@ const decisionLines = (d: Decision) => [
 let walking = false
 // quiet: a typed /decide, where the owner closing the dialog is an answer of its own and not worth a toast.
 // first: the decision whose `Other…` was pressed; the walk starts there (`desk decide --json T-n`) and goes on with the rest.
-async function ask($: Engine, quiet = false, first?: string) {
+// parsed: a decision the caller just read (a typed /decide); the first step uses it and asks nothing.
+async function ask($: Engine, quiet = false, first?: string, parsed?: Decision) {
   if (walking) return
   walking = true
   try {
     for (;;) {
-      // The pressed decision first (null once ruled since the pane drew it), then the first waiting one.
-      let r = await runDecide($, first ? ['--json', first] : ['--json'])
-      if (first && r.ok && r.text === 'null') r = await runDecide($, ['--json'])
+      let d: Decision | null
+      if (parsed) {
+        d = parsed
+        parsed = undefined
+      } else {
+        // The pressed decision first (null once ruled since the pane drew it), then the first waiting one.
+        let r = await runDecide($, first ? ['--json', first] : ['--json'])
+        if (first && r.ok && r.text === 'null') r = await runDecide($, ['--json'])
+        if (!r.ok || !r.text) { if (r.text) $.ui.toast(r.text, { timeoutMs: 30_000 }); return }
+        d = JSON.parse(r.text) as Decision | null
+      }
       first = undefined
-      if (!r.ok || !r.text) { if (r.text) $.ui.toast(r.text, { timeoutMs: 30_000 }); return }
-      const d = JSON.parse(r.text) as Decision | null
       if (!d) { $.ui.toast('No owner decisions waiting.', { timeoutMs: 30_000 }); return }
       if (d.options.length < 2 || d.options.length > 4 || d.preview?.length) {
         $.ui.toast(`${decisionLines(d)}\n${d.preview?.length ? `${d.preview.length} rows: check them in the Desk pane checklist.\n` : ''}Answer: /decide ${d.id} <ruling>`, { timeoutMs: 30_000 })
@@ -185,13 +200,13 @@ export function registerPane(on: On) {
     const args = (e.args ?? '').trim()
     if (!args && (await $.session.surfaces().catch(() => [])).length) {
       const next = await runDecide($, ['--json'])
-      let n = 0
+      let d: Decision | null = null
       try {
-        const d = JSON.parse(next.text) as Decision | null
-        n = d?.preview?.length ? 0 : d?.options.length ?? 0 // a checklist is answered in the pane, not the dialog
+        d = JSON.parse(next.text) as Decision | null
       } catch { /* an older CLI's refusal: the text below */ }
-      if (next.ok && n >= 2 && n <= 4) {
-        void ask($, true).catch(() => {})
+      const n = d?.preview?.length ? 0 : d?.options.length ?? 0 // a checklist is answered in the pane, not the dialog
+      if (d && next.ok && n >= 2 && n <= 4) {
+        void ask($, true, undefined, d).catch(() => {})
         return { text: 'Decisions: answer in the dialog. If none opens, use /decide T-n <ruling> or desk decide.' }
       }
     }
@@ -351,6 +366,7 @@ export function registerPane(on: On) {
           {!v.sessions ? none('unavailable') : v.sessions.rows.length ? v.sessions.rows.map((x) => (
             <Box key={x.id} gap={1}>
               <Box flexShrink={1}><Text wrap="truncate-end"><Text color={ACCENT}>●</Text> {x.title}{x.agents ? ` · ${x.agents} agent${x.agents === 1 ? '' : 's'}` : ''}</Text></Box>
+              {x.state ? <Box flexShrink={0}><Text color={x.tone && TONE[x.tone]}>{x.state}</Text></Box> : null}
               {me.startsWith(x.id) ? <Box flexShrink={0}><Text color={ACCENT} size="footnote">this session</Text></Box> : null}
             </Box>
           )) : none()}

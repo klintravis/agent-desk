@@ -12,10 +12,11 @@ A planner writes briefs and marks todos ready; a developer session runs the pipe
 
 1. **Count the cap.** `D settings --json` gives `leads`. Open, unstarted todos with a `ready:` note may number at most 2 x `leads`; at the cap, no new brief until one starts.
 2. **Pick** the next todos by `D todo next` and prio, skipping any with a `ready:` note whose sha still holds.
+   Then run `D overlap`. Ready todos it pairs, or that share one cause, go in one worktree when each is small: one note each `bundle: <slug> with T-a, T-b, in this order`, and the brief says which todo goes first. Not when either is medium or larger, or when a revert of one must not take the other.
 3. **Write the brief.** `D status --fetch`, then `git rev-parse origin/<defaultBranch>` of the todo's repo is `<sha>`. Put `## Brief @<sha>` in the todo's `context/T-n.md` and leave its other sections. A todo that already has a brief: replace the `## Brief` section. A brief holds:
    - the slug, kind and task id, and the approach;
-   - the touched files and the spec capabilities;
-   - falsifiable `accept:` claims (the `validate` skill);
+   - the touched files, on one `Files:` line that `todo start` checks against the default branch, and the spec capabilities;
+   - falsifiable `accept:` claims (the `validate` skill), each expected text one of the three forms `wt prove` judges: `exit 0 on the head; fails on the base`, `exit 0 on the head and on the base`, `head only: <why>` (not on a feature); a stop condition or must-not-change line a command can show is an `accept:` claim too, so `wt prove` holds it;
    - model and effort per step, and what runs in parallel;
    - the spec phase first, when the repo's workflow wants one: the developer runs `desk wt new` and the `proposer`.
 4. **Mark ready.** Add a `context:` note if missing, each acceptance claim as `D todo note T-n "accept: <claim> | <command> | <expected>"` (`todo start` refuses a non-docs todo without one), then `D todo note T-n "ready: context/T-n.md @<sha>"`. A new sha means a new note.

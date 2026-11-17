@@ -2,7 +2,8 @@
 // Usage: node subagent-context.mjs [SubagentStart|SessionStart] [<desk> <checkout>]
 // (event default: the payload's, else SubagentStart). One hook for both harnesses: `desk sync` writes
 // it into each checkout's .claude/settings.local.json, which Claude Code and GitHub Copilot both read.
-// The desk is DESK_HOME, else <desk>, else found from the payload's `cwd`. Output: Claude's form.
+// The desk is DESK_HOME, else <desk>, else found from the payload's `cwd`. Output: both shapes in one
+// object, Claude's nested `hookSpecificOutput.additionalContext` and Copilot's top-level `additionalContext`.
 // It also names the checkout's own skills and spec workflow phases (a desk checkout: the phases by repo).
 // Prints {} (exit 0) outside a desk or when the skill file is missing: it never blocks an agent.
 import { readFileSync, readdirSync, openSync, readSync, closeSync } from 'node:fs';
@@ -13,7 +14,24 @@ import { findDesk, loadConfig, deskKit, psq, workflow, worktreeList, gitRepos, p
 
 const quiet = () => { process.stdout.write('{}'); process.exit(0); };
 let input = {};
-try { if (!process.stdin.isTTY) input = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch {}
+// A non-blocking pipe can fail a read with EAGAIN/EOF mid-payload: keep the bytes already read and retry (~0.3s in all).
+const readStdin = () => {
+  const chunks = [], buf = Buffer.alloc(65536);
+  for (let waited = 0; ;) {
+    let n;
+    try { n = readSync(0, buf); } catch (e) {
+      if (e.code !== 'EAGAIN' && e.code !== 'EOF') throw e;
+      if (waited >= 300) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      waited += 20;
+      continue;
+    }
+    if (!n) break;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+try { if (!process.stdin.isTTY) input = JSON.parse(readStdin() || '{}'); } catch {}
 const [, , argEvent, argDesk, checkout] = process.argv;
 const event = argEvent || input.hook_event_name || input.hookEventName || 'SubagentStart';
 // Copilot runs the hook of every workspace root that has one: only the checkout holding the session answers.
@@ -150,4 +168,5 @@ if (/^sessionstart$/i.test(event)) try {
 } catch {}
 
 const name = /^sessionstart$/i.test(event) ? 'SessionStart' : 'SubagentStart';
-process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: name, additionalContext: noPonytail ? rules.trimStart() + board : `PONYTAIL MODE ACTIVE - level: full\n\n${ponytail}\n${rules}${board}` } }));
+const additionalContext = noPonytail ? rules.trimStart() + board : `PONYTAIL MODE ACTIVE - level: full\n\n${ponytail}\n${rules}${board}`;
+process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: name, additionalContext }, additionalContext }));

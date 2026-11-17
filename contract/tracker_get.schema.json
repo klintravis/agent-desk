@@ -13,7 +13,7 @@
     },
     "output": {
       "type": "object",
-      "required": ["id", "url", "title", "body", "kind", "status", "labels", "links"],
+      "required": ["id", "url", "title", "body", "kind", "status", "statusCategory", "labels", "links"],
       "properties": {
         "id": { "type": "string" },
         "url": { "type": "string" },
@@ -21,6 +21,7 @@
         "body": { "type": "string" },
         "kind": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
         "status": { "type": "string" },
+        "statusCategory": { "type": "string", "enum": ["new", "indeterminate", "done"] },
         "labels": { "type": "array", "items": { "type": "string" } },
         "parent": { "type": "string" },
         "links": {

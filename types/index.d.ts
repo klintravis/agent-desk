@@ -9,14 +9,14 @@ export type DeskStatus = {
   /** Open todos by kind, owner area left out; absent from an older CLI (`measure` too). */
   counts?: { work: number; watch: number; measure?: number; parked: number }
   claims: { slug: string; from: string; ts: string; last: string | null }[]
-  sessions: { session: string; title?: string; slug?: string; agents: { type: string; about: string }[] }[] | null
+  sessions: { session: string; title?: string; slug?: string; idle?: string | null; waiting?: { type: string; at: string }; agents: { type: string; about: string }[] }[] | null
   roots: { id: string; kind: string; path: string; gh?: string; defaultBranch?: string; merge?: 'direct' | 'review'; sha?: string; ci?: string; noCheck?: true }[]
   branches: { slug: string; head: string; ci: string; state: string; verdictOld?: true; verdict: string | null; behind: { base: string; n: number } | null; pr?: { number: number; state: string; url: string; stale?: boolean } }[]
   prs: { slug: string; number: number; decision: string; comments: number; unresolved: number; sinceHead: number }[] | null
   teammatePrs: { repo: string; number: number; author: string; title: string; ci: 'success' | 'failure' | 'error' | 'pending' | 'expected' | 'none'; draft: boolean }[] | null
   overlaps: string[] | null
   /** Absent from an older CLI. */
-  checks?: { slots: { slot: number; slug: string; sha: string; kind: string; since: number }[]; waiting: { slug: string; since: number }[] }
+  checks?: { slots: { slot: number | 'fast'; slug: string; sha: string; kind: string; since: number }[]; waiting: { slug: string; since: number }[] }
   tokens: { calls: number; fresh: number; cached: number; out: number } | null
   /** The active user layer: tasks below the shared value and values of the user file a floor raised; null when none is active. */
   user: {

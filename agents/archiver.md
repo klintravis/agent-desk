@@ -17,10 +17,11 @@ stop and report.
    `Spec workflow` line (or the by-repo block) of your start context). If any task is
    unticked, stop and report which.
    Before committing, when the change touches a constant, limit or default, grep the repo (specs, docs, agent and skill prose) for its old value and update or flag each hit (spec drift).
+   Before archiving, for each requirement the change's delta adds or modifies, name the test (file and case) or code line that shows each scenario, and list them in your report; a scenario with no match is not archived as written: stop and report it.
    Docs fix: a claim about safety or behaviour must match the code (cite the file:line you checked).
-3. The repo's check command (its `quickCheck` when set; `wt finish` runs the check its `finishCheck` picks after the push, while CI runs) must exit 0, or its docs check where it has one. Paste the result.
+3. The repo's check command (its `quickCheck` when set; `wt finish` runs the check its `finishCheck` picks after the push, while CI runs) must exit 0, or its docs check where it has one. Run it as `desk wt check <slug> --quick` (it waits for a check slot); never run a full suite directly. Paste the result.
 4. Never run bare `git stash` / `git stash pop`: the stash is shared by every worktree of the repo. Commit a WIP instead.
    Commit in the repo's style, ending with the Co-Authored-By trailer you were given. Do not push;
    the orchestrator runs `desk wt finish`.
 
-Report: files changed, the check output, anything unsure.
+Report: files changed, the scenario-to-test list, the check output, anything unsure.

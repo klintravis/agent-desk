@@ -29,7 +29,7 @@ type Rows = { kind: string; percentUsed: number; resetsAt: string }[]
 const rateLimits: Rows = [{ kind: 'five_hour', percentUsed: 31, resetsAt: '2026-11-07T12:00:00Z' }]
 declare const setTimeout: (fn: (...a: never[]) => void, ms: number) => unknown // the test child has it; the hooks' lib does not
 const wait = () => new Promise((r) => setTimeout(r, 20))
-// A session start reads the meters once; `inDesk` says whether `desk home` finds a desk.
+// A session start reads the meters once; `inDesk` says whether `desk home --json` finds a desk.
 type Test = Parameters<TestBody>[0]
 // A main turn reads the meters again (register.ts); `meter` called directly has no engine behind it.
 const read = ($: Test) => $.turn.complete({ answer: 'x', durationMs: 1, isAborted: false, turnId: 't' } as never).then(wait)
@@ -38,7 +38,7 @@ async function quotaSession($: Test, on: On, inDesk: boolean, rows: { now: Rows 
   const argv: string[][] = []
   on('process.run', (_$, e) => {
     argv.push([...e.argv])
-    const stdout = e.argv.at(-1) === '--scratch' ? '/desk/scratch\n' : '/desk\n'
+    const stdout = JSON.stringify({ home: '/desk', scratch: '/desk/scratch', suiteLines: [] }) + '\n'
     return { value: { exitCode: inDesk ? 0 : 1, stdout: inDesk ? stdout : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('fs.write', (_$, e) => { writes.push({ path: e.path, text: e.text }); return { value: undefined } })
@@ -55,7 +55,7 @@ async function quotaSession($: Test, on: On, inDesk: boolean, rows: { now: Rows 
 
 test('quota: a desk session writes the engine rows to <scratch>/quota.json', async ($, on) => {
   const { writes, argv } = await quotaSession($, on, true)
-  expect(argv.map((a) => a.slice(2).join(' '))).toEqual(['home', 'home --scratch'])
+  expect(argv.map((a) => a.slice(2).join(' '))).toEqual(['home --json'])
   expect(writes.map((w) => w.path.replace(/^.*desk[\\/]scratch[\\/]/, ''))).toEqual(['quota.json']) // the engine may add a drive letter
   expect(JSON.parse(writes[0]!.text)).toEqual({ atMs: 1234, rateLimits })
 })
@@ -83,6 +83,6 @@ test('quota: no rate limits at session start writes nothing', async ($, on) => {
 
 test('quota: outside a desk nothing is written', async ($, on) => {
   const { writes, argv } = await quotaSession($, on, false)
-  expect(argv.map((a) => a.slice(2))).toEqual([['home']])
+  expect(argv.map((a) => a.slice(2))).toEqual([['home', '--json']])
   expect(writes).toEqual([])
 })

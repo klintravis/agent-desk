@@ -34,7 +34,7 @@ Step 1 is shared; `monitor` then skips steps 2-5 and continues with the `monitor
    - issues, PRs and findings with no todo: `D todo add` them (area = repo id);
    - todos too big for one worktree: `D todo split`; todos with no kind: `D todo set --kind`;
      a todo expected to need more than 3 task groups is split before a lead starts it;
-   - a todo listed with `after T-n` while T-n is open waits: do not plan it.
+   - a todo listed with `after T-1,T-2` while any of them is open waits: do not plan it.
 3. **Plan the day**: an ordered list of 3-6 todos. For each: the slug, its kind and task id (Approach by
    kind in `orchestrate`; the model and effort are resolved at spawn, not stored), and its place:
    - separate changes run in parallel, one worktree each; run `D overlap` and put changes that touch

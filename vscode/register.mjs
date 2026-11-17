@@ -31,7 +31,13 @@ export async function registerClaude({ kitDir, prev, run = claudeCli }) {
 // desk sync's own writer, from the bundled kit; it copies from the desk's pinned kit when it has one.
 export async function registerCopilot({ desk, kitDir }) {
   const { syncCopilot } = await import(pathToFileURL(join(kitDir, 'lib', 'sync.mjs')).href);
-  return syncCopilot({ home: desk }).warnings;
+  let cfg, warning;
+  try {
+    const { loadConfig } = await import(pathToFileURL(join(kitDir, 'lib', 'config.mjs')).href);
+    cfg = { copilotModels: loadConfig(desk, { strict: false }).copilotModels };
+  } catch (e) { warning = e.message; }
+  const { warnings } = syncCopilot({ home: desk, ...cfg });
+  return warning ? [...warnings, warning] : warnings;
 }
 
 // global and workspace are VS Code Mementos. A failure records nothing, so the next call tries again.

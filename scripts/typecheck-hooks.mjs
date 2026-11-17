@@ -11,4 +11,5 @@ if (!existsSync(`${root}.claude-plugin/types/claude-code/index.d.ts`)) {
   process.exit(1)
 }
 const r = spawnSync('npx -y -p typescript@5.6.3 tsc -p hooks',{ cwd: root, stdio: 'inherit', shell: true })
+if (r.status === null) console.error(`tsc did not exit: ${r.signal ? `signal ${r.signal}` : r.error?.message}`)
 process.exit(r.status ?? 1)

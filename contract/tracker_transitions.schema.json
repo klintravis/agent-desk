@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "desk:contract/tracker_transitions",
+  "title": "tracker_transitions",
+  "description": "List the statuses one tracker item can move to now. Read only.",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id", "status", "statusCategory", "transitions"],
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "type": "string" },
+        "statusCategory": { "type": "string", "enum": ["new", "indeterminate", "done"] },
+        "transitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["to", "statusCategory", "needsInput"],
+            "properties": {
+              "to": { "type": "string" },
+              "statusCategory": { "type": "string", "enum": ["new", "indeterminate", "done"] },
+              "needsInput": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "board.jsonl line",
-  "description": "One post on the claim board. Written by `desk board post` and `desk wt`.",
+  "description": "One post on the claim board. Written by `desk board post`, `desk board stamp` and `desk wt`. A stamp line copies the slug (and repo) and the from of the line it stamps.",
   "type": "object",
   "required": ["ts", "from", "kind", "slug"],
   "additionalProperties": false,
@@ -9,9 +9,13 @@
     "v": { "const": 1 },
     "ts": { "type": "string", "minLength": 1 },
     "from": { "type": "string", "minLength": 1 },
-    "kind": { "enum": ["claim", "release", "ci", "merged", "verdict", "note"] },
+    "kind": { "enum": ["claim", "release", "ci", "check", "merged", "verdict", "note", "validation", "stamp"] },
     "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
     "text": { "type": "string" },
-    "repo": { "type": "string", "minLength": 1 }
+    "repo": { "type": "string", "minLength": 1 },
+    "agent": { "type": "string", "minLength": 1, "description": "Who posted: AGENT_DESK_AGENT when set (reviewer, verifier, lead, main, stream, subagent, ...), unstamped inside Claude Code without it, else unknown. On a stamp line, the agent the plugin stamped; readers take the first stamp of a line over its own agent." },
+    "id": { "type": "string", "pattern": "^[0-9a-f]{16}$", "description": "Random id of a posted line; `board post` prints it as `board: posted <id>`." },
+    "ref": { "type": "string", "pattern": "^[0-9a-f]{16}$", "description": "On a stamp line: the id of the line it stamps." },
+    "rank": { "type": "string", "pattern": "^(haiku|sonnet|opus|fable)(?:\\/(low|medium|high|xhigh|max))?$", "description": "On a stamp line only: the model and effort of the stamped agent's latest model request, as the plugin saw it. Readers take it from the first stamp of a line, with its agent." }
   }
 }

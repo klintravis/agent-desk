@@ -3,7 +3,7 @@
 A gate is a test, check, CI step, spec or acceptance line that is meant to fail when the work is wrong.
 Look for hunks that could make a gate pass without a fix:
 
-- a test removed, or `.skip` / `.only` / `xit` added
+- a test removed, or `.skip` / `.only` / `xit` added (`wt finish` already refuses an added `.only` and a deleted test file; look for the rest)
 - a snapshot or golden file regenerated while its test is untouched
 - a placeholder, `TODO` or stub committed as the result
 - a test that cannot fail (asserts on its own setup, no assertion, swallowed rejection)

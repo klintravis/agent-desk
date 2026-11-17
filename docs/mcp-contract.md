@@ -12,16 +12,32 @@ adapter maps them to its backend. One JSON Schema per tool lives in `contract/<t
 
 | Tool | Input | Output |
 |---|---|---|
-| `tracker_search` | `text?`, `labels?: string[]`, `container?`, `limit?: integer >= 1` | `{items: [{id, url, title, kind?, status, labels: string[]}]}` |
-| `tracker_get` | `id` | `{id, url, title, body, kind, status, labels: string[], parent?, links: [{rel, id}]}` |
+| `tracker_search` | `text?`, `labels?: string[]`, `container?`, `limit?: integer >= 1` | `{items: [{id, url, title, kind?, status, statusCategory, labels: string[]}]}` |
+| `tracker_get` | `id` | `{id, url, title, body, kind, status, statusCategory, labels: string[], parent?, links: [{rel, id}]}` |
 | `tracker_create` | `container`, `kind`, `title`, `body`, `acceptance: string[]`, `labels: string[]`, `priority?: integer 1-4`, `parent?`, `links?: [{rel, id}]` | `{id, url}` |
 | `tracker_comment` | `id`, `body` | `{url}` |
+| `tracker_transitions` | `id` | `{id, status, statusCategory, transitions: [{to, statusCategory, needsInput: boolean}]}` |
+| `tracker_transition` | `id`, `to`, `dryRun?: boolean`, `comment?` | `{id, from, to, status, statusCategory, moved: boolean}` |
 | `wiki_search` | `text`, `space?`, `limit?: integer >= 1` | `{items: [{id, version: integer >= 1, title, url, excerpt}]}` |
 | `wiki_get` | `id`, `version?: integer >= 1` | `{id, version, title, body, url, parent?}` |
 | `wiki_publish` (optional) | `key`, `space`, `title`, `body`, `parentKey?`, `expectVersion?: integer >= 1` | `{id, version: integer >= 1, url}` |
 | `comms_read` | `limit?: integer 1-200` | `{header, cursor, posts: [{id, ts, kind, slug, text, author?, session?}]}` |
 | `comms_post` | `slug` (`^[a-z0-9][a-z0-9-]*$`), `text` | `{id}` |
 | `comms_since` | `cursor`, `wait?: number >= 0` (seconds) | `{header, cursor, posts: [...]}` as `comms_read` |
+
+The remote server (`/mcp`) takes no `wait` on `comms_since` and refuses it.
+
+### Transitions
+
+`tracker_transitions` lists the statuses an item can move to now; `tracker_transition` moves it.
+`to` is a status name, never a transition id (ids differ per workflow and project); the server resolves
+it, may match it case-insensitively, and refuses zero or several matches with `isError`. `needsInput` is
+true when the move needs data the call cannot carry (a resolution, a required field): the contract has
+no screen fields, and a server refuses such a move with `isError`. With `dryRun: true` the server checks
+that the move could happen and changes nothing; the output has the same shape, with `moved: false` and
+`status` still the status before the call. Otherwise `status` and `statusCategory` are the state after
+the call. A server MAY refuse any move with `isError` (for example one outside its own allowlist).
+`statusCategory` is `new`, `indeterminate` or `done`.
 
 `wiki_publish` is the only wiki write and an adapter may omit it; the wiki role is otherwise read-only.
 It creates or updates one page by stable `key` (`^[a-z0-9][a-z0-9-]*$`; the adapter stores it however
@@ -60,7 +76,8 @@ posts it shows an agent.
 - `parent`: the id of the parent item.
 - `links`: typed links, each `{rel, id}`. `id` is the linked item's tracker id, never a url. `rel` is one
   of `relates`, `blocks`, `blocked-by`, `duplicates`, `duplicated-by`.
-- `status`: the backend's own status name, read only.
+- `status`: the backend's own status name; changed only through `tracker_transition`.
+- `statusCategory`: the status's category, one of `new`, `indeterminate`, `done`.
 - `space`: narrows a wiki search to one area of the wiki.
 - `version`: a wiki page version, an integer counting from 1.
 
@@ -76,7 +93,7 @@ carries all of them.
 - A link `rel` the backend cannot express is written as `relates`; any backend relation outside the
   vocabulary is read back as `relates`.
 - Outputs may carry more properties than the contract names; extra ones are ignored.
-- Write tools are `tracker_create`, `tracker_comment`, `wiki_publish` and `comms_post` (`WRITE_TOOLS` in
+- Write tools are `tracker_create`, `tracker_comment`, `tracker_transition`, `wiki_publish` and `comms_post` (`WRITE_TOOLS` in
   `lib/adapter.mjs`). `desk sync` writes these from `roles` in `desk.config.json`: each as
   `mcp__<role>__<tool>` in `permissions.ask`, never in `allow` (Claude Code checks `ask` before `allow`).
 
@@ -112,11 +129,15 @@ desk adapter test comms [--retries <n>] [--retry-delay <ms>] [--timeout <ms>] --
 - Give a `node server.mjs`-style command, not `npx` or a `.cmd` shim: there is no shell, so on Windows a
   shim will not start.
 - Without `--` it is a usage error (exit 2) until `roles` in `desk.config.json` exists.
-- Role `tracker` requires the four tracker tools; it creates one item of kind `task` labelled
+- Role `tracker` requires the six tracker tools; it creates one item of kind `task` labelled
   `desk-adapter-test-<timestamp>`, reads it back, comments on it, creates a second item with the same label
   linked `{rel: "relates", id: <first id>}` and requires that link on its read-back, and finds the first by
   label, retrying `tracker_search` in up to `--retries` attempts (default 5) with `--retry-delay` ms
-  between (default 2000).
+  between (default 2000). It also reads `tracker_transitions` of the first item (its `status` must equal
+  `tracker_get`'s) and dry-runs the first target with `needsInput: false`; the dry run must answer
+  `moved: false` and a re-read must show the status unchanged. It never asks for a real move. With no such
+  target, or when the server refuses the dry run with `isError`, the check is skipped and the OK line says
+  so.
 - `--parent-kind <k> --child-kind <k>` (tracker role; both or neither, each a `kind` slug, else exit 2)
   also creates a parent item of the first kind, then a child of the second kind with `parent` set to the
   parent's id, both carrying the conformance label, and requires the child's `tracker_get` to return that
@@ -138,8 +159,9 @@ desk adapter test comms [--retries <n>] [--retry-delay <ms>] [--timeout <ms>] --
   tracker search).
 - Every tool's `inputSchema` must be an object schema that declares every contract input property and
   requires none beyond the contract's required ones. Every output is checked against its schema.
-- Exit 0 prints `OK <role> conformance: <n> checks`, followed by ` (older-version check skipped: hit is v1)`
-  when the wiki hit is at version 1; exit 1 prints one line per failure; exit 2 is a usage error. A server
+- Exit 0 prints `OK <role> conformance: <n> checks`, followed by the skipped checks in parentheses, joined by `; `
+  (`older-version check skipped: hit is v1`, `transition dry run skipped: no target without input`,
+  `transition dry run skipped: server refused it`); exit 1 prints one line per failure; exit 2 is a usage error. A server
   that exits, writes non-JSON to stdout, or does not answer within `--timeout` ms (default 30000) is one
   failure line.
 
