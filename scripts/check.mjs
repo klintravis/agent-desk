@@ -9,11 +9,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isMain } from '../lib/config.mjs';
 import { requireSuiteSlot } from '../lib/slots.mjs';
+import { useRealGit } from '../lib/common.mjs';
 
 // Any test that reads a docs-allowlisted path must be in the docs file list below.
 export const SUITES = {
   core: ['npm test', 'claude plugin test', 'claude plugin validate .'],
-  docs: ['node scripts/test.mjs test/docs-check.test.mjs test/release.test.mjs test/context.test.mjs'],
+  docs: ['node scripts/test.mjs test/docs-check.test.mjs test/release.test.mjs test/context.test.mjs test/vscode-readme.test.mjs test/envkeys.test.mjs'],
   comms: ['cd addons/comms && npm ci --ignore-scripts && npm run check'],
 };
 // shortcut: a fixed limit for this box; make it a config key when a second machine runs the check
@@ -21,7 +22,7 @@ const LIMIT_MIN = 16;
 const DOCS = /^(?:[^/]+\.md|(?:changelog\.d|docs|openspec)\/.*)$/;
 // The add-on's conformance test runs `desk adapter test` against its MCP server (lib/adapter.mjs, lib/schema.mjs, contract/), so those cross-route.
 // `desk comms` loads the sign-in core (core/*.mjs, which imports mcp/client.mjs), so those cross-route too.
-const COMMS_AND_CORE = /^(?:addons\/comms\/mcp\/(?:server|client)\.mjs|addons\/comms\/core\/[^/]+\.mjs|addons\/comms\/(?:.*\/)?package\.json|lib\/(?:adapter|schema)\.mjs|contract\/.*)$/;
+const COMMS_AND_CORE = /^(?:addons\/comms\/mcp\/(?:server|client)\.mjs|addons\/comms\/core\/[^/]+\.mjs|addons\/comms\/(?:.*\/)?package\.json|hooks\/secretpatterns\.mjs|lib\/(?:adapter|schema)\.mjs|contract\/.*)$/;
 const suiteOf = (p) => (COMMS_AND_CORE.test(p) ? ['comms', 'core'] : p.startsWith('addons/comms/') ? ['comms'] : DOCS.test(p) ? ['docs'] : ['core']);
 
 export const suites = (paths) => (paths.length ? [...new Set(paths.flatMap(suiteOf))] : Object.keys(SUITES)).sort();
@@ -61,7 +62,7 @@ function versionOnly(path, b) {
 // Quick check: typecheck plus only the tests the changed paths select. Not an import trace: a test that reaches a module only
 // through another module can be missed (`wt finish` runs the full check). Shared test inputs and unmatched paths run everything,
 // except under hooks/, skills/ and agents/, which never fall back: they select the tests that name them plus the plugin checks.
-// A lib/ or scripts/ path no test names selects the tests that name a module importing it (one level) before it falls back.
+// A lib/ or scripts/ path also selects the tests that name a module importing it (one level), so a split-out module keeps its importer's tests.
 // With mode 'batch' (DESK_WHOLE_CHECK=batch) and a non-empty diff, nothing falls back to the full list: shared and unnamed paths select too.
 // Fixtures are not shared: they match like any other path, by a test that names them.
 // A schemas/ or contract/ *.schema.json selects the tests naming it plus the tests its loader (lib/schema.mjs, lib/adapter.mjs) would select.
@@ -99,7 +100,7 @@ export function quick(paths, testFiles, read, isBump = () => false, sources = []
     let hit = hitsOf(p);
     if (hit.length && /^test\/.*\.test\.mjs$/.test(p) && testFiles.includes(GUARD)) hit = [...hit, GUARD];
     if (loader) hit = [...hit, ...(hitsOf(loader).length ? hitsOf(loader) : viaImporters(loader))];
-    else if (!hit.length && /^(?:lib|scripts)\//.test(p)) hit = viaImporters(p);
+    else if (/^(?:lib|scripts)\//.test(p)) hit = [...hit, ...viaImporters(p)];
     if (!hit.length && !PLUGIN.test(p) && mode !== 'batch') return full;
     hit.forEach((t) => tests.add(t));
   }
@@ -123,6 +124,7 @@ export function run(names, table = SUITES, now = Date.now) {
 function runCommands(cmds, now = Date.now) {
   let failed = false;
   for (const cmd of cmds) {
+    if (failed) { console.log(`skipped after a failure: ${cmd}`); continue; }
     console.log(`> ${cmd}`);
     // claude writes <configdir>/backups; a throwaway dir keeps that out of the worktree
     const cfg = cmd.startsWith('claude ') ? mkdtempSync(join(tmpdir(), 'check-claude-')) : null;
@@ -130,10 +132,7 @@ function runCommands(cmds, now = Date.now) {
     const t0 = now();
     const r = spawnSync(cmd, { shell: true, stdio: 'inherit', env });
     const min = Math.floor((now() - t0) / 60000);
-    if (r.status !== 0) {
-      failed = true;
-      console.error(`failed: ${cmd} (${r.status !== null ? `exit ${r.status}` : r.signal ? `signal ${r.signal}` : r.error?.message})`);
-    }
+    if (r.status !== 0) { failed = true; console.error(`failed: ${cmd} (${r.status !== null ? `exit ${r.status}` : r.signal ? `signal ${r.signal}` : r.error?.message})`); }
     if (min > LIMIT_MIN && (cmd === 'npm test' || cmd.startsWith('node scripts/test.mjs'))) console.error(`tests took ${min} min, limit ${LIMIT_MIN}: see AGENTS.md "Writing tests"`);
     if (cfg) rmSync(cfg, { recursive: true, force: true });
   }
@@ -141,6 +140,7 @@ function runCommands(cmds, now = Date.now) {
 }
 
 if (isMain(import.meta.url)) {
+  useRealGit();
   const [flag, name] = process.argv.slice(2);
   const listing = flag === '--list' || (flag === '--quick' && name === '--list');
   if (!listing && flag !== '--rebase' && !(flag === '--suite' && !SUITES[name])) requireSuiteSlot();

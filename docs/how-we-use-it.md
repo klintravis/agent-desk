@@ -11,6 +11,8 @@ watches both and tells them when something looks wrong. The owner (you) only mak
 | **Monitor** | Watches `desk status --watch`, audits each event, reports to the session that owns it | reports in `context/`, todos, notes | code, merges, verdicts |
 | **Owner** | Answers owner decisions and approves releases | rulings (`/decide`) | |
 
+The full list of roles, the lead included, is in [kit.md](kit.md#roles).
+
 The planner keeps the queue full, so when a lead finishes, the developer starts the next ready todo
 without a gap. The monitor catches a MERGE that came too fast, a model that was too weak, a stale
 claim or red CI while the developer is busy.
@@ -35,6 +37,7 @@ claim or red CI while the developer is busy.
    | Planner | `/agent-desk:kickoff planner` |
    | Developer | `/agent-desk:kickoff` |
    | Monitor | `/agent-desk:kickoff monitor` |
+   | Product owner | `/agent-desk:kickoff product-owner` |
 
    On Copilot, say it in words: "kickoff as planner".
 
@@ -83,7 +86,7 @@ Every command and flag is in [Commands](commands.md).
 - One session per worktree. Before entering one, `./desk board check <slug>`.
 - Fewer leads than slots is fine. Leads that touch the same files collide at rebase, so the
   developer runs `desk overlap` and puts those in sequence.
-- A fourth session as product owner works well too: it shapes `tickets/` into todos and talks to
+- A fourth session as product owner (`/agent-desk:kickoff product-owner`) works well too: it shapes `tickets/` into todos and talks to
   the other three. It writes tickets and todos only, never code.
 - If a session runs out of context, start a new one with the same role and kickoff. The todos and
   the board hold what the old one knew.

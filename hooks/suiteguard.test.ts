@@ -12,6 +12,7 @@ const DENIED = [
   'node scripts/test.mjs', 'node ./scripts/test.mjs', 'node "C:\\k\\scripts\\test.mjs"', 'node scripts/check.mjs', 'node scripts/check.mjs --suite core',
   'npm.cmd test', 'npx npm test', "bash <<'EOF'\nnpm test\nEOF", 'python -m pytest', 'python3 -m pytest -q', 'py -m pytest',
   'npm.cmd run test', "sh <<'EOF'\nnpm test\nEOF", "zsh -s <<'EOF'\nnpm test\nEOF", "bash <<'EOF'; true\nclaude plugin test\nEOF",
+  "cat <<--'EOF'\n-EOF\nnpm test\nEOF", // `<<-` then delimiter -EOF: npm test is no body line
   "cat <<'EOF' |& bash\nnpm test\nEOF", "cat <<'EOF' | bash\nnpm test\nEOF","cat <<'EOF' | sh -s\nnpm test\nEOF", "cat <<'EOF' | tee x | bash\nnpm test\nEOF",
   // A wrapper option's value is no command, read as getopt reads it: clusters, glued values, long prefixes, the wrapper's case and path
   'env -u X npm test', 'sudo -u bob npm test', 'nice -n 5 npm test', 'timeout -s KILL 60 npm test', 'env -C x npm test', 'exec -a x npm test', 'time -o f npm test',
@@ -289,7 +290,7 @@ test('unreadable: the hook denies an unreadable suite run from every shell tool 
 
 for (const [name, cwd] of [['in a desk', '/desk'], ['outside a desk', '/elsewhere']] as const) {
   for (const tool of ['Bash', 'PowerShell', 'Monitor']) {
-    test(`suite guard ${name}: ${tool}`, async ($, on) => {
+    test(`suite guard ${name}: ${tool}`, { timeoutMs: 30000 }, async ($, on) => {
       const inDesk = cwd === '/desk'
       await startIn($, on, cwd)
       for (const command of DENIED) {

@@ -71,7 +71,7 @@ export function scan(src, ps, noBodies = false, firstBrace = false) {
     const flush = () => {
       end();
       if (seg.length) { out.push(seg); line.push({ seg, piped }); }
-      seg = []; piped = nextPiped; nextPiped = false;
+      seg = []; piped = nextPiped; nextPiped = false; skip = false; // a redirect with no target word does not reach past `;` or `(`
     };
     const subst = (cl) => { add(''); w.dyn = true; out.push('('); chain(cl); out.push(')'); };
     // A ${...} up to its first }, or the end, as one piece of text.
@@ -178,8 +178,8 @@ export function scan(src, ps, noBodies = false, firstBrace = false) {
       else if (c === '>' || c === '<') {
         const here = !ps && s.startsWith('<<', i) && s[i + 2] !== '<';
         if (w && /^(\d+|\*)$/.test(w.t)) w = null; else end(); // the 2 of 2>&1 is no word
-        i++;
-        while (/[<>&|-]/.test(s[i] ?? '')) i++;
+        if (here) i += s[i + 2] === '-' ? 3 : 2; // `<<` takes at most one `-`: `<<--'EOF'` is `<<-` and the delimiter -EOF.
+        else { i++; while (/[<>&|-]/.test(s[i] ?? '')) i++; }
         if (here) owner = seg;
         skip = here ? 'heredoc' : true;
       }

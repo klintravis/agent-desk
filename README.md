@@ -59,7 +59,7 @@ flowchart LR
 
    ```sh
    mkdir desk && cd desk
-   npx github:klintravis/agent-desk#v0.15.0 init --repo app=../app --repo api=../api --repo notes=../notes
+   npx github:klintravis/agent-desk#v0.16.0 init --repo app=../app --repo api=../api --repo notes=../notes
    ```
 
    Review `desk.config.json`: install, build and check commands per repo (filled from each repo's
@@ -87,7 +87,7 @@ flowchart LR
 For the Claude Code plugin:
 
 ```text
-/plugin marketplace add klintravis/agent-desk#v0.15.0
+/plugin marketplace add klintravis/agent-desk#v0.16.0
 /plugin install agent-desk@agent-desk
 ```
 

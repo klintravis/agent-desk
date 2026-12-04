@@ -15,7 +15,7 @@ the `Spec workflow` line (or the by-repo block) of your start context). No code 
    (`desk todo show T-n`), and the spec capabilities and files the brief names.
 3. Grep elsewhere and read only the range you need. Put what that leaves open in the proposal as an
    open question; do not guess.
-4. Name the files and functions to change in the task list.
+4. Name the files and functions to change in the task list; per criterion, the covering test, else the test to extend, else a new test with why.
 5. Stop past about 40 tool calls and report what is missing.
 6. Commit the proposal in the repo's style, ending with the Co-Authored-By trailer you were given.
 

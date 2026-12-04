@@ -94,8 +94,9 @@ carries all of them.
   vocabulary is read back as `relates`.
 - Outputs may carry more properties than the contract names; extra ones are ignored.
 - Write tools are `tracker_create`, `tracker_comment`, `tracker_transition`, `wiki_publish` and `comms_post` (`WRITE_TOOLS` in
-  `lib/adapter.mjs`). `desk sync` writes these from `roles` in `desk.config.json`: each as
-  `mcp__<role>__<tool>` in `permissions.ask`, never in `allow` (Claude Code checks `ask` before `allow`).
+  `lib/adapter.mjs`). `desk sync` writes these from `services` in `desk.config.json`: each as
+  `mcp__<role>__<tool>` in `permissions.ask`, never in `allow` (Claude Code checks `ask` before `allow`),
+  unless the role's entry holds `"writes": "allow"`: then in `allow` and not in `ask` (see [Config](config.md)).
 
 ## Results
 
@@ -128,7 +129,7 @@ desk adapter test comms [--retries <n>] [--retry-delay <ms>] [--timeout <ms>] --
 
 - Give a `node server.mjs`-style command, not `npx` or a `.cmd` shim: there is no shell, so on Windows a
   shim will not start.
-- Without `--` it is a usage error (exit 2) until `roles` in `desk.config.json` exists.
+- Without `--` it is a usage error (exit 2) until `services` in `desk.config.json` exists.
 - Role `tracker` requires the six tracker tools; it creates one item of kind `task` labelled
   `desk-adapter-test-<timestamp>`, reads it back, comments on it, creates a second item with the same label
   linked `{rel: "relates", id: <first id>}` and requires that link on its read-back, and finds the first by
@@ -181,5 +182,5 @@ backend.
 5. Test it: `desk adapter test <role> ... -- node server.mjs`.
 6. In your company CI: `npx github:klintravis/agent-desk#vX adapter test tracker --container <c> -- node server.mjs`
    (pin the tag; the `npx` is CI's own, the command after `--` stays `node`).
-7. Name the server under its role in `roles` of `desk.config.json` and run `desk sync`: it writes the
-   MCP config and puts the write tools in `permissions.ask`.
+7. Name the server under its role in `services` of `desk.config.json` and run `desk sync`: it writes the
+   MCP config and puts the write tools in `permissions.ask` (in `permissions.allow` with `"writes": "allow"`).

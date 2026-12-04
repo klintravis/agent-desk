@@ -10,6 +10,7 @@
     "ts": { "type": "string", "minLength": 1 },
     "from": { "type": "string", "minLength": 1 },
     "id": { "type": "string", "pattern": "^T-\\d+$" },
+    "started": { "const": true, "description": "Written only by `todo start`: the todo counts as started (the ready gate and stale-brief check skip it) until a line sets status open. Never read from `set`." },
     "set": {
       "type": "object",
       "description": "Known fields are typed; others are allowed in a hand-written line (the `todo` commands refuse an unknown flag).",
@@ -24,6 +25,7 @@
         "after": { "type": ["array", "string"], "items": { "type": "string" }, "description": "The todo ids that block this one: todo next skips it while any is open, active or blocked. A row from an older kit holds one id as a string." },
         "owner": { "type": "string" },
         "slug": { "type": "string" },
+        "home": { "type": "string", "pattern": "^(T-\\d+)?$", "description": "This work's todo id on the desk it came from; the changelog fragment is named after it. \"\" clears it." },
         "why": { "type": "string" },
         "options": { "type": "array", "items": { "type": "object", "required": ["label"], "properties": { "label": { "type": "string", "minLength": 1 }, "why": { "type": "string" } } } },
         "preview": { "type": "array", "description": "Rows an owner todo's Confirm selects from: 1-500 rows, unique ids; set with `--preview <file>`.", "items": { "type": "object", "required": ["id", "kind", "title"], "additionalProperties": false, "properties": { "id": { "type": "string", "pattern": "^[^,\\s]{1,40}$" }, "kind": { "type": "string", "minLength": 1 }, "title": { "type": "string", "minLength": 1 }, "parent": { "type": "string", "pattern": "^[^,\\s]{1,40}$" }, "labels": { "type": "array", "items": { "type": "string" } } } } },

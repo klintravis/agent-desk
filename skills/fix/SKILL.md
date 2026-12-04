@@ -21,7 +21,7 @@ the cause is unknown, and an implementer briefed with its repro, test and cause 
    symptom, the same way each time, fast, and runnable by you. No such command: stop and report; no
    hypothesis yet. Then shrink the repro until every piece left matters. Tag temporary debug logs with
    one unique marker, so one grep removes them all before you commit.
-2. **Pin it.** Where a cheap local test path exists, write the regression test now and run it: it must
+2. **Pin it.** Where a cheap local test path exists, write the regression test now (an assertion in the closest test that builds the state) and run it: it must
    fail, for the reason the bug gives. Commit it on its own (`test: <bug>`), before the fix, unless a
    commit hook runs the tests: then commit it with the fix and keep its failing output. No cheap path:
    keep the repro command and its output instead, and say why there is no test.

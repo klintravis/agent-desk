@@ -1,15 +1,17 @@
 import type { EngineInterface as Engine, Register, SessionCompacted, ToolCallResult } from 'claude-code'
 
+import { bareType, deskType, REVIEW_STEPS } from './agenttypes.mjs'
 import { decideCheck } from './decideguard.mjs'
 import { reason, verdict } from './editguard.mjs'
 import { mentions, parse } from './mergeguard.mjs'
 import { addTurn, meter, startMeters } from './meters'
 import { inDesk, recordStyle, registerPane, setWhy, startPane, trackAgents, warmOff } from './pane'
 import { prune } from './prune'
-import { deskType, frontMatter, spawnDenial } from './spawnguard.mjs'
+import { frontMatter, spawnDenial, tierKey } from './spawnguard.mjs'
+import { capDenial, capGuarded } from './tokencap.mjs'
 import { suiteDenial, timeoutDenial } from './suiteguard.mjs'
 import { redactPrompt, registerRedact } from './redact'
-import { reviewWait, runsMerge } from './reviewwait.mjs'
+import { mergeSlugs, readyMerge, reviewWait, runsMerge } from './reviewwait.mjs'
 import { agentOf, BACKGROUND_MERGE, counts, FORGED, forged, markers, mergeRefused, names, NOT_STAMPED, postsMerge, rankOf, STAMP_REFUSED, stampsRefused, UNSEEN_MERGE } from './verdictstamp.mjs'
 import { AUTO_WARM, coldSend, mainRequest, mainTurn, newHold, tick, TICK } from './warmhold'
 
@@ -23,33 +25,43 @@ async function mergeDenial($: Engine, tool: string, command: string): Promise<st
   if (!mentions(command) || !parse(command, tool).length) return null
   const stdin = JSON.stringify({ cwd: await $.session.cwd(), tool_name: tool, tool_input: { command } })
   const p = await $.process.run(['node', `${$.plugin.root}/scripts/merge-guard.mjs`], { cwd: await $.session.root(), stdin, timeoutMs: 15_000 })
+  // An allow is exit 0 with no output; a timeout rejects above. Anything else that is not a deny JSON throws.
+  if (p.exitCode !== 0) throw new Error(`merge guard exited ${p.exitCode}: ${p.stderr.split('\n')[0]}`)
+  if (!p.stdout.trim()) return null
   return JSON.parse(p.stdout).hookSpecificOutput?.permissionDecisionReason ?? null
 }
 
-// The four shell guards in turn; the first refusal wins. Each fails open: a guard bug must never block a shell call.
+// The shell guards in order; the first refusal wins. Each fails open: a guard bug must never block a shell call, but
+// it is logged once per guard name per session (`failed`), so a crash reads apart from an allow.
 // Edit guard: shell-scripted file edits (hooks/editguard.mjs, shared with scripts/edit-guard.mjs). Merge guard: under
 // merge "review", no push or merge into a protected branch. Suite guard: a whole suite runs only through `desk wt check`.
-// Review wait: `desk wt merge` waits while a review-type descendant of the calling loop runs (hooks/reviewwait.mjs).
-async function shellDenial($: Engine, shell: 'Bash' | 'PowerShell', command: string, desk: boolean, suiteLines: string[], agentId: string | undefined): Promise<string | null> {
+// Review wait: `desk wt merge` waits while a review-type descendant of the calling loop that belongs to the merge's slugs, or for `--ready` to a slug it does not `--skip`, runs (hooks/reviewwait.mjs).
+async function shellDenial($: Engine, shell: 'Bash' | 'PowerShell', command: string, desk: boolean, suiteLines: string[], agentId: string | undefined, failed: Set<string>): Promise<string | null> {
   if (!desk) return null
-  try {
-    const edit = verdict(command)
-    if (edit) return reason(edit)
-  } catch {}
-  const merge = await mergeDenial($, shell, command).catch(() => null)
-  if (merge) return merge
-  try {
-    const suite = suiteDenial(command, shell, suiteLines) ?? timeoutDenial(command, shell)
-    if (suite) return suite
-  } catch {}
-  try { return runsMerge(command, shell) ? reviewWait(await $.agent.list(), agentId) : null } catch { return null }
+  const guards: { name: 'edit' | 'merge' | 'suite' | 'review-wait', run: () => string | null | Promise<string | null> }[] = [
+    { name: 'edit', run: () => { const edit = verdict(command); return edit ? reason(edit) : null } },
+    { name: 'merge', run: () => mergeDenial($, shell, command) },
+    { name: 'suite', run: () => suiteDenial(command, shell, suiteLines) ?? timeoutDenial(command, shell) },
+    { name: 'review-wait', run: async () => (runsMerge(command, shell) ? reviewWait(await $.agent.list(), agentId, mergeSlugs(command, shell) ?? readyMerge(command, shell)) : null) },
+  ]
+  for (const { name, run } of guards) {
+    try {
+      const why = await run()
+      if (why) return why
+    } catch (e) {
+      if (failed.has(name)) continue
+      failed.add(name)
+      try { $.ui.log(`agent-desk: ${name} guard failed open: ${(e instanceof Error ? e.message : String(e)).split('\n')[0]}`) } catch {}
+    }
+  }
+  return null
 }
 
 // Spawn tier guard (spawnguard.mjs): the agent file is read only when the call lacks a model or effort, once per type (a failed read counts as none).
 type Front = { model?: string, effort?: string }
 async function spawnCheck($: Engine, e: Front & { subagent_type?: string }, tiers: Record<string, string> | null, fronts: Map<string, Promise<Front>>): Promise<string | null> {
   const type = deskType(e.subagent_type)
-  if (!type || !tiers || !Object.hasOwn(tiers, type)) return null
+  if (!type || !tierKey(type, tiers)) return null
   let file: Front = {}
   if (!e.model || !e.effort) {
     let read = fronts.get(type)
@@ -57,6 +69,21 @@ async function spawnCheck($: Engine, e: Front & { subagent_type?: string }, tier
     file = await read
   }
   return spawnDenial(e, file, tiers)
+}
+
+// Lead token cap guard (tokencap.mjs): only a lead spawn reads the cap file `desk status` writes; no file is no cap.
+async function capCheck($: Engine, e: { subagent_type?: string, description: string }, scratch: string): Promise<string | null> {
+  if (!scratch || !capGuarded(e.subagent_type)) return null
+  return capDenial(await $.fs.read(`${scratch}/token-caps.json`), Date.now(), e.description)
+}
+
+// Review rebase guard (scripts/review-guard.mjs): only the review steps pay for the script; bare or prefixed, so not deskType.
+async function reviewDenial($: Engine, e: { subagent_type?: string, prompt?: string }): Promise<string | null> {
+  if (!REVIEW_STEPS.has(bareType(e.subagent_type))) return null
+  const stdin = JSON.stringify({ cwd: await $.session.cwd(), tool_input: { subagent_type: e.subagent_type, prompt: e.prompt } })
+  const p = await $.process.run(['node', `${$.plugin.root}/scripts/review-guard.mjs`], { cwd: await $.session.root(), stdin, timeoutMs: 5_000 })
+  if (p.exitCode !== 0) return null
+  return JSON.parse(p.stdout).hookSpecificOutput?.permissionDecisionReason ?? null
 }
 
 type ShellCall = { tool: string, command?: string, agentId?: string, run_in_background?: boolean }
@@ -166,13 +193,17 @@ export const register: Register = (on) => {
   let desk = false
   let suiteLines: string[] = []
   let tiers: Record<string, string> | null = null
+  let scratch = ''
+  const failed = new Set<string>() // shell guards that failed open and were logged this session (shellDenial)
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     const found = await inDesk($)
     desk = found !== null
     suiteLines = found?.suiteLines ?? []
     tiers = found?.tiers ?? null
-    await startMeters($, desk, found?.scratch ?? '')
+    scratch = found?.scratch ?? ''
+    failed.clear()
+    await startMeters($, desk, scratch)
     // /reload-plugins re-runs this in a live session: the last main request time, stored by the tick, survives it
     const keyOf = async () => `warm-last-main:${await Promise.resolve($.session.id()).catch(() => '')}` // the id changes on /clear, so the tick asks each time
     if (desk) {
@@ -280,22 +311,26 @@ export const register: Register = (on) => {
   // Shell guards (shellDenial: edit, merge, suite, review wait) on Bash, PowerShell (the main shell on Windows) and
   // Monitor, which runs its command in a shell and is read as Bash. A Monitor with no command string passes.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const why = await shellDenial($, 'Bash', e.command, desk, suiteLines, e.agentId)
+    const why = await shellDenial($, 'Bash', e.command, desk, suiteLines, e.agentId, failed)
     return why ? { deny: why } : next(e)
   })
   on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
-    const why = await shellDenial($, 'PowerShell', e.command, desk, suiteLines, e.agentId)
+    const why = await shellDenial($, 'PowerShell', e.command, desk, suiteLines, e.agentId, failed)
     return why ? { deny: why } : next(e)
   })
   on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
-    const why = typeof e.command === 'string' ? await shellDenial($, 'Bash', e.command, desk, suiteLines, e.agentId) : null
+    const why = typeof e.command === 'string' ? await shellDenial($, 'Bash', e.command, desk, suiteLines, e.agentId, failed) : null
     return why ? { deny: why } : next(e)
   })
   on('tool.check', { tool: ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'MultiEdit'] }, ($, e, next) => (desk ? decideCheck($, e, next) : next(e)))
-  // Spawn tier guard: in a desk, an agent-desk spawn below its settings tier. Fails open: a guard bug must never block a spawn.
+  // Spawn tier guard (an agent-desk spawn below its settings tier), then the lead token cap guard (a lead at the day cap or its todo's
+  // cap), then the review rebase guard (a review spawn on a worktree behind its base), in a desk only. Each fails open on its own:
+  // a guard bug must never block a spawn or hide a tier deny.
   const fronts = new Map<string, Promise<Front>>()
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
-    const why = desk ? await spawnCheck($, e, tiers, fronts).catch(() => null) : null
+    const why = desk
+      ? (await spawnCheck($, e, tiers, fronts).catch(() => null)) ?? (await capCheck($, e, scratch).catch(() => null)) ?? (await reviewDenial($, e).catch(() => null))
+      : null
     return why ? { deny: why } : next(e)
   })
 

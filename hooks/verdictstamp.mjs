@@ -1,9 +1,9 @@
 // Who runs a `board post` (T-603), or a `wt prove --measured` (its measured validation line): the command runs as written, and
 // after it the plugin stamps each line the call printed (`board: posted <id>`) with the calling loop's agent through `board stamp`.
 // The board counts a MERGE only from a reviewer, a verifier or the main session, a measured line only from a validator. Node-free, like editguard.mjs.
+import { COUNTS } from './agenttypes.mjs';
 import { command, is, scan, unquote } from './shellwords.mjs';
 
-const COUNTS = new Set(['reviewer', 'verifier', 'main']);
 const POST_TEXT = /\bboard\s+(?:--repo\s+\S+\s+)?post\b/gi;
 const DESK_WORD = /desk(?:\.mjs)?$/i;
 
@@ -61,13 +61,12 @@ export const forged = (cmd) => STAMP_VARS.test(cmd) || STAMP_VARS.test(unquote(c
 // Only the plugin runs `board stamp`: under `desk stream` every child holds the variable, so a model's own stamp could claim a line first.
 const STAMP_TEXT = /\bboard\s+(?:--repo\s+\S+\s+)?stamp\b/i;
 const stampText = (/** @type {string} */ s) => STAMP_TEXT.test(s) || STAMP_TEXT.test(unquote(s));
-const base = (/** @type {string | undefined} */ t) => (t ?? '').split(/[\\/]/).pop() ?? '';
-const norm = (/** @type {string} */ s) => s.replace(/['"\\`\u2018-\u201f]/g, '').toLowerCase();
+export const base = (/** @type {string | undefined} */ t) => (t ?? '').split(/[\\/]/).pop() ?? '';
+export const norm = (/** @type {string} */ s) => s.replace(/['"\\`\u2018-\u201f]/g, '').toLowerCase();
 // cmd.exe reads a batch file's args again (`desk.cmd`, or a bare `desk` PowerShell resolves to it): a quote, or a & | < > ^ in a word with no blank to get it quoted, runs there.
-const cmdLive = (/** @type {string} */ t) => t.includes('"') || (!/\s/.test(t) && /[&|<>^]/.test(t));
-const ASSIGN = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+export const cmdLive = (/** @type {string} */ t) => t.includes('"') || (!/\s/.test(t) && /[&|<>^]/.test(t));
+export const ASSIGN = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
 
-// shortcut: twin of deskArgs in hooks/suiteguard.mjs (private there); merge into one export once guard-echo-label (T-1016) has merged
 /** Where the desk CLI's args start in words `t` whose command word is at k (`desk`, `desk.cmd`, `./desk`, a path ending /desk, `node <path>/bin/desk.mjs`), else null. @param {string[]} t @param {number} k */
 export function deskArgs(t, k) {
   const b = base(t[k]);

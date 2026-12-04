@@ -214,6 +214,8 @@ export function registerPane(on: On) {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    // isCollapsed is newer than some hosts' types file; absent there, the band simply never hands on early
+    if ((e.props as { isCollapsed?: boolean }).isCollapsed) return next(e)
     const n = (await read($, status))?.decisions?.length ?? 0
     const ctx = (await read($, meters)).ctx
     const near = !!ctx && ctx.pct >= CTX_HINT

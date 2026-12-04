@@ -2,13 +2,22 @@
 // The desk's own CLI decides; this runs it and reads what it prints.
 const { execFile } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
-const { existsSync } = require('node:fs');
-const { join } = require('node:path');
+const { existsSync, readFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const STATUS_VERSION = 2;
-// The desk's own pin wins, so the CLI matches what the desk runs; else the kit bundled in the extension. `bundled` is a parameter so tests ignore a local vscode/kit.
-const BUNDLED = join(__dirname, 'kit');
+// The kit bundled with the extension: the kit checkout the extension runs from (its parent holds bin/desk.mjs and an agent-desk package.json), else the packaged `kit/`, which a checkout only has as old as its last package run.
+// Runs at module load: an unreadable or malformed package.json means "not a checkout", never a throw.
+function bundledKit(ext) {
+  const root = dirname(ext);
+  try {
+    if (existsSync(join(root, 'bin', 'desk.mjs')) && JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name === 'agent-desk') return root;
+  } catch { /* fall through to kit/ */ }
+  return join(ext, 'kit');
+}
+// The desk's own pin wins, so the CLI matches what the desk runs; else the bundled kit. `bundled` is a parameter so tests ignore the real one.
+const BUNDLED = bundledKit(__dirname);
 // The probe is lib/config.mjs deskKit's: package.json.
 const kitDir = (desk, bundled = BUNDLED) => {
   const pinned = join(desk, 'node_modules', 'agent-desk');
@@ -18,17 +27,24 @@ const kitDir = (desk, bundled = BUNDLED) => {
 // The first root: the generated .code-workspace lists the desk first, and VS Code needs it as a root anyway.
 const findDesk = (folders) => folders.find((f) => existsSync(join(f, 'desk.config.json'))) ?? null;
 
-// No shell: a ruling is the owner's text and must stay one argv element.
-function run(desk, args, bundled, timeout = 45e3) {
+// No shell: a ruling is the owner's text and must stay one argv element. `input`, when given, is the child's whole stdin:
+// a secret goes there, never in args, and a failure then never answers err.message (it quotes the command line).
+function run(desk, args, bundled, timeout = 45e3, input) {
   const bin = join(kitDir(desk, bundled), 'bin', 'desk.mjs');
   if (!existsSync(bin)) return Promise.reject(new Error(`${bin} is missing: run npm install in the desk folder or reinstall the extension.`));
   // `desk` reads this id as the author: a press here is the owner's, even in a VS Code started from a Claude session.
   const { CLAUDE_CODE_SESSION_ID, ...env } = process.env;
   const options = { cwd: desk, env: { ...env, DESK_HOME: desk }, timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: 'utf8' };
-  return new Promise((resolve, reject) => execFile('node', [bin, ...args], options, (err, stdout, stderr) => {
-    if (!err) return resolve(stdout);
-    reject(new Error(err.code === 'ENOENT' ? 'node is not on PATH: the desk CLI needs Node 20 or newer.' : (stderr || err.message).trim()));
-  }));
+  return new Promise((resolve, reject) => {
+    const child = execFile('node', [bin, ...args], options, (err, stdout, stderr) => {
+      if (!err) return resolve(stdout);
+      const why = input === undefined || stderr.trim() ? (stderr || err.message).trim() : 'The desk command failed and printed no reason.';
+      reject(new Error(err.code === 'ENOENT' ? 'node is not on PATH: the desk CLI needs Node 20 or newer.' : why));
+    });
+    if (input === undefined) return;
+    child.stdin.on('error', () => {}); // a child killed or never started closes the pipe: the callback above reports it
+    child.stdin.end(input);
+  });
 }
 
 function parseStatus(stdout) {
@@ -45,7 +61,7 @@ const githubUrl = (u) => typeof u === 'string' && u.startsWith('https://github.c
 const nonce = () => randomBytes(16).toString('base64');
 
 // Holds no desk text: the model reaches the page by postMessage and the client sets it with textContent.
-const page = ({ nonce: n, cspSource, scriptUri, styleUri }) => `<!DOCTYPE html>
+const page = ({ nonce: n, cspSource, domUri, scriptUri, styleUri }) => `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -54,6 +70,7 @@ const page = ({ nonce: n, cspSource, scriptUri, styleUri }) => `<!DOCTYPE html>
 <link rel="stylesheet" href="${styleUri}" nonce="${n}">
 </head>
 <body>
+<script nonce="${n}" src="${domUri}"></script>
 <script nonce="${n}" src="${scriptUri}"></script>
 </body>
 </html>`;
@@ -113,32 +130,64 @@ function parseSettings(stdout) {
   return s;
 }
 
-// Same rule as checkValue in lib/settings.mjs (not imported: it holds when the desk's kit cannot load); the CLI checks again.
+// Same rule as checkValue in lib/config.mjs (not imported: it holds when the desk's kit cannot load); the CLI checks again.
 const allowedValue = (allowed, v) => Array.isArray(allowed)
   ? allowed.includes(v)
+  : allowed?.text ? typeof v === 'string' && v.length <= allowed.text && !/[\u0000-\u001f\u007f-\u009f]/.test(v) && !v.startsWith('-')
   : !!allowed && Number.isInteger(v) && v >= allowed.min && (allowed.max === undefined || v <= allowed.max);
 
-// The Settings page is untrusted too. `state` is the panel's own { writing, pendingSync, teamConfirmed }; `confirm(file)` asks the owner before the first team write.
-// Writes only through the CLI. Returns null (unknown type), { did: 'ready' }, { did, key?, team?, sync? } or { error }.
-async function onSettingsMessage(msg, { keys, cache, desk, run, state, confirm }) {
+// The Settings page is untrusted too. `state` is the panel's own { writing, pendingSync, teamConfirmed }; `confirm(file)` asks the owner before the first team write;
+// `ask()` asks the owner for the notify URL in a masked input box. Writes only through the CLI.
+// Messages: ready, set, reset, resetTask (both keys of one task), sync, notifyUrl, notifyClear, notifyTest (only `type` is read),
+// check (the host re-reads with --online) and copyFix (`id` names a row of `health`, the rows the host last posted; its own fix is copied, never text from the page).
+// Returns null (unknown type), { did: 'ready' }, { did: 'check' }, { did: 'copied', id }, { did, key?, task?, team?, sync? }, { did: 'cancelled' }, { did: 'tested', text } or { error }.
+async function onSettingsMessage(msg, { keys, cache, desk, run, state, confirm, ask, health, clipboard }) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return null;
-  const write = async (argv, done, ask) => {
+  // One CLI call at a time: `step` runs while the flag is held.
+  const held = async (step) => {
     if (state.writing) return { error: 'A settings change is still running: nothing changed.' };
     state.writing = true;
     try {
-      if (ask && !state.teamConfirmed) {
-        if (!(await confirm(ask))) return { error: 'Nothing changed.' };
-        state.teamConfirmed = true;
-      }
-      await run(desk, argv, undefined, argv[0] === 'sync' ? 300e3 : undefined);
-      return done;
+      return await step();
     } catch (e) {
       return { error: e.message };
     } finally { state.writing = false; }
   };
+  const write = (argv, done, confirmFile) => held(async () => {
+    if (confirmFile && !state.teamConfirmed) {
+      if (!(await confirm(confirmFile))) return { error: 'Nothing changed.' };
+      state.teamConfirmed = true;
+    }
+    await run(desk, argv, undefined, argv[0] === 'sync' ? 300e3 : undefined);
+    return done;
+  });
   switch (msg.type) {
+    // The URL goes from ask to run's stdin and nowhere else: not an argv, not an answer, not the page.
+    case 'notifyUrl':
+      return held(async () => {
+        const asked = await ask(), value = typeof asked === 'string' ? asked.trim() : '';
+        if (!value) return { did: 'cancelled' };
+        try {
+          await run(desk, ['settings', 'set', 'notifyUrl', '-'], undefined, undefined, value);
+        } catch (e) {
+          return { error: e.message.includes(value) ? 'notifyUrl was not set: nothing changed.' : e.message };
+        }
+        return { did: 'notifyUrl' };
+      });
+    case 'notifyClear':
+      return write(['settings', 'reset', 'notifyUrl'], { did: 'notifyClear' });
+    case 'notifyTest':
+      return held(async () => ({ did: 'tested', text: (await run(desk, ['settings', 'test', 'notify'])).trim().split(/\r?\n/)[0] }));
     case 'ready':
       return { did: 'ready' };
+    case 'check':
+      return { did: 'check' };
+    case 'copyFix': {
+      const r = Array.isArray(health) && typeof msg.id === 'string' && health.find((x) => x?.id === msg.id);
+      if (!r || r.copy !== true || typeof r.fix !== 'string') return { error: 'Nothing copied.' };
+      await clipboard(r.fix);
+      return { did: 'copied', id: r.id };
+    }
     case 'sync': {
       if (!state.pendingSync) return { error: 'Nothing waits for a sync.' };
       const r = await write(['sync'], { did: 'synced' });
@@ -150,12 +199,23 @@ async function onSettingsMessage(msg, { keys, cache, desk, run, state, confirm }
       const { key, value, team } = msg, set = msg.type === 'set';
       if (!keys || typeof keys !== 'object') return { error: 'The settings are not loaded: nothing changed.' };
       if (typeof key !== 'string' || !Object.hasOwn(keys, key) || typeof team !== 'boolean') return { error: 'Nothing changed.' };
+      if (keys[key].readOnly) return { error: `${key} cannot be changed here: nothing changed.` };
       if (set && !allowedValue(keys[key].allowed, value)) return { error: `${key} does not take that value: nothing changed.` };
       const argv = ['settings', msg.type, key, ...(set ? [String(value)] : []), ...(team ? ['--team'] : [])];
       const cached = Boolean(cache && Object.hasOwn(cache, key));
-      const r = await write(argv, { did: msg.type, key, team }, team && (cached ? '.claude/settings.json' : 'desk.config.json'));
+      const r = await write(argv, { did: msg.type, key, team }, team && (keys[key].file ?? (cached ? '.claude/settings.json' : 'desk.config.json'))); // no file: an older kit
       if (r.error || !(team || cached)) return r;
       state.pendingSync = true; // a committed write, or a cache key, takes effect only after desk sync
+      return { ...r, sync: true };
+    }
+    case 'resetTask': {
+      const { task, team } = msg;
+      if (!keys || typeof keys !== 'object') return { error: 'The settings are not loaded: nothing changed.' };
+      const entry = typeof task === 'string' && Object.values(keys).find((k) => k?.task === task);
+      if (!entry || typeof team !== 'boolean') return { error: 'Nothing changed.' };
+      const r = await write(['settings', 'reset', task, ...(team ? ['--team'] : [])], { did: 'resetTask', task, team }, team && (entry.file ?? 'desk.config.json'));
+      if (r.error || !team) return r;
+      state.pendingSync = true;
       return { ...r, sync: true };
     }
     default:
@@ -181,4 +241,4 @@ function singleFlight(fn, merge = (_, arg) => arg) {
   return go;
 }
 
-module.exports = { singleFlight, BUNDLED, findDesk, kitDir, run, parseStatus, githubUrl, page, nonce, onMessage, record, parseSettings, onSettingsMessage };
+module.exports = { singleFlight, BUNDLED, bundledKit, findDesk, kitDir, run, parseStatus, githubUrl, page, nonce, onMessage, record, parseSettings, onSettingsMessage };

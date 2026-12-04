@@ -1,4 +1,5 @@
 import { command, firstBraceReading, scan } from './shellwords.mjs';
+import { ASSIGN, base, cmdLive, deskArgs, norm } from './verdictstamp.mjs';
 
 export const DENY = 'Desk rule: the full suite runs only in a check slot, one at a time on this PC. Run it with `desk wt check <slug>`; for one file run `node --test <file>` or, for a plugin test, `node <kit>/scripts/plugin-test.mjs <file> [dir]` (<kit> is ${CLAUDE_PLUGIN_ROOT} or <desk>/node_modules/agent-desk).';
 const DENY_SUITE = DENY.replace('the full suite', 'a suite of scripts/check.mjs');
@@ -33,13 +34,8 @@ const TARGET = new RegExp([
   `\\b(?:export|declare|typeset|readonly|local|setx|read|printf\\s+-v|set-item|new-item|rename-item|copy-item)\\b${SEG}${W}`,
   `(?:process\\.env|os\\.environ|putenv|object\\.assign|reflect\\.set)${SEG}${W}`,
 ].join('|'));
-const norm = (s) => s.replace(/['"\\`\u2018-\u201f]/g, '').toLowerCase();
 const DESK_DATA = new Set(['todo', 'board', 'decide']);
-const ASSIGN = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
 const ALLEXPORT = /\ballexport\b|\bset\b[^;&|\n]*\s-\w*a/; // read on norm(cmd): `set -ae`, `shopt -so allexport`, `all''export`
-// cmd.exe reads a batch file's args again (`desk.cmd`, or a bare `desk` PowerShell resolves to it): a quote, or a & | < > ^ in a word with no blank to get it quoted, runs there.
-const cmdLive = (t) => t.includes('"') || (!/\s/.test(t) && /[&|<>^]/.test(t));
-const base = (t) => t.split(/[\\/]/).pop();
 // Bash runs a literal path ending /desk as that file, the sh shim: it tries no .cmd (checked in Git Bash), so no cmd.exe reads the args.
 // Only as the segment's first word: a wrapper before it (sudo) looks the path up its own way. Only with no $ or backtick in the whole command:
 // the reader may still part from Bash on an expansion it reads (one it cannot place it calls unreadable, T-1055), and the quote rule is what refuses those.
@@ -68,13 +64,6 @@ function printsLast(cmd, seg, ps) {
   return /(?:^|(?:^|[^\\`])[;&|\n({])[ \t\r]*$/.test(cmd.slice(0, first.from))
     && seg.every((w, i) => !i || /^[\s\\`]*$/.test(cmd.slice(seg[i - 1].to, w.from)))
     && /^[\s;&]*$/.test(cmd.slice(seg[seg.length - 1].to));
-}
-
-// Where the desk CLI's args start in words `t` whose command word is at k (`desk`, `desk.cmd`, `./desk`, a path ending /desk, `node <path>/bin/desk.mjs`), else null.
-function deskArgs(t, k) {
-  const b = base(t[k] ?? '');
-  if (/^node(\.exe)?$/i.test(b) && /(^|[\\/])bin[\\/]desk\.mjs$/.test(t[k + 1] ?? '')) return k + 2;
-  return /^desk(\.cmd)?$/i.test(b) ? k + 1 : null;
 }
 
 // The spans of `cmd` that carry no code: the args of a desk todo/board/decide call whose expansions are plain reads, the name of a ci / github_actions spelled

@@ -2,8 +2,11 @@ import { expect, test } from 'claude-code/testing'
 
 import { mentions, parse } from './mergeguard.mjs'
 import { CASES, EXPANSIONS } from './mergeguard.cases.mjs'
+import { suiteDenial } from './suiteguard.mjs'
 
-const done = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+const done = (stdout: string, exitCode = 0, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+const SUITE_LINES = ['npm test']
+const HOME = JSON.stringify({ home: '/desk', scratch: null, suiteLines: SUITE_LINES })
 const DENY = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'refused, see desk wt merge' } })
 
 test('every command the guard would refuse passes the word test, so the hook starts the script', () => {
@@ -59,20 +62,70 @@ test('a command without push or merge never starts the script', async ($, on) =>
   expect(scripts).toBe(0)
 })
 
-test('a script that fails, times out or answers nonsense allows the command', async ($, on) => {
-  const answers: (() => ReturnType<typeof done>)[] = [() => done('', 1), () => done('not json'), () => { throw new Error('timed out') }, () => done('{}')]
-  let answer = answers[0]!
-  on('process.run', (_, e) => (e.argv.some((a) => a.endsWith('merge-guard.mjs')) ? answer() : done('/desk')))
+// A script that fails, times out or answers nonsense allows the command and logs one line per session; an allow logs nothing.
+const ANSWERS: [string, () => ReturnType<typeof done>, string[]][] = [
+  ['exits 1', () => done('', 1, 'boom\nat x'), ['merge guard failed open', 'boom']],
+  ['answers nonsense', () => done('not json'), ['merge guard failed open']],
+  ['times out', () => { throw new Error('timed out') }, ['merge guard failed open']], // the run rejects; the engine's message is its own
+  ['answers {}', () => done('{}'), []],
+  ['answers nothing', () => done(''), []],
+]
+for (const [name, answer, line] of ANSWERS) {
+  test(`a script that ${name} allows the command and logs ${line.length ? 'one line' : 'nothing'}`, async ($, on) => {
+    const logs: string[] = []
+    let asked = 0
+    on('process.run', (_, e) => (e.argv.some((a) => a.endsWith('merge-guard.mjs')) ? (asked++, answer()) : done('/desk')))
+    on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
+    on('clock.every', () => ({ value: undefined }))
+    on('clock.now', () => ({ value: 0 }))
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.cwd', () => ({ value: '/worktree' }))
+    on('session.root', () => ({ value: '/desk' }))
+    on('tool.call', () => ({ result: 'ran' }) as never)
+    await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+    for (let i = 0; i < 2; i++) {
+      const r = await $.tool.call({ tool: 'PowerShell', command: 'git push origin main' } as never)
+      expect('deny' in r).toBe(false)
+    }
+    expect(asked).toBe(2)
+    expect(logs.length).toBe(line.length ? 1 : 0)
+    for (const part of line) expect(logs[0]).toContain(part)
+    if (line.length) expect(logs[0]).not.toContain('\n')
+  })
+}
+
+test('a failed merge guard does not stop the suite guard: push plus whole suite is denied with the suite reason', async ($, on) => {
+  const logs: string[] = []
+  on('process.run', (_, e) => (e.argv.some((a) => a.endsWith('merge-guard.mjs')) ? done('', 1, 'boom') : done(HOME)))
+  on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
   on('clock.every', () => ({ value: undefined }))
   on('clock.now', () => ({ value: 0 }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
   on('tool.call', () => ({ result: 'ran' }) as never)
   await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
-  for (const a of answers) {
-    answer = a
-    const r = await $.tool.call({ tool: 'PowerShell', command: 'git push origin main' } as never)
-    expect('deny' in r).toBe(false)
-  }
+  const r = await $.tool.call({ tool: 'Bash', command: 'git push origin main; npm test' } as never)
+  expect('deny' in r && r.deny).toBe(suiteDenial('npm test', 'Bash', SUITE_LINES))
+  expect(logs.length).toBe(1)
+  expect(logs[0]).toContain('merge guard failed open')
+  expect(logs[0]).toContain('boom')
+})
+
+test('a log line that cannot be written does not stop a later guard from refusing', async ($, on) => {
+  let asked = 0
+  on('process.run', (_, e) => (e.argv.some((a) => a.endsWith('merge-guard.mjs')) ? (asked++, done('', 1, 'boom')) : done(HOME)))
+  on('ui.log', () => { throw new Error('no log') })
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  const r = await $.tool.call({ tool: 'Bash', command: 'git push origin main; npm test' } as never)
+  expect('deny' in r && r.deny).toBe(suiteDenial('npm test', 'Bash', SUITE_LINES))
+  expect(asked).toBe(1)
 })
 
 test('outside a desk the guard does nothing and starts no script', async ($, on) => {

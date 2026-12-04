@@ -1,9 +1,8 @@
 // The Desk pane's status rules: how `desk status --json` becomes tones, order and words. Shared by the pane (hooks/pane.tsx)
-// and the VS Code view (vscode/viewmodel.mjs). Node-free and import-free; vscode/statusrules.mjs is a byte-equal copy (the vsix
-// packages only vscode/, a test keeps the two equal).
+// and the VS Code view (hooks/viewmodel.mjs). Node-free and import-free; the extension loads it from the kit it ships with.
 
 // @ts-check
-// The types are comments: the vsix copy has no ../types and never runs them.
+// The types are comments: the vsix has no ../types and never runs them.
 /** @typedef {import('../types').DeskStatus} DeskStatus */
 /** @typedef {DeskStatus['branches'][number]} Branch */
 

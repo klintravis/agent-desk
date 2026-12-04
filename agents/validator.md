@@ -17,16 +17,16 @@ You prove what the branch claims, in the worktree you were given. Follow the `va
   finding>"` with m + k at least 1 (not counting a measured claim you record below); with every claim
   VERIFIED (m and k both 0) post nothing, no note and no FIXES NEEDED. Write is for probe scripts in
   your scratch folder only.
-- A measured claim (a figure, not a test that `fails on the base`) reads INCONCLUSIVE. When the report
-  has such claims and nothing VERIFIED, time each on the base and the head, at least 3 runs each. Head
-  no worse: your one allowed post for that claim is
+  Call `desk wt prove <slug> --max <n>` (n under your shell limit); exit 3 means no verdict: report its last line as line 1.
+- A measured claim (a figure, not `fails on the base` or `head only:`) reads INCONCLUSIVE. When the report
+  has such claims, time each on the base and the head, at least 3 runs each. Head no worse: your one
+  allowed post for that claim is
   `desk wt prove <slug> --measured "<claim>: <base figure> -> <head figure>"`, one call per claim, run
-  in the foreground from your own Bash (a background call is not stamped, and the gate does not count
-  it), and no FIXES NEEDED for it. Never record a
-  figure with `desk board post note`: a note does not count. Head worse: post FIXES NEEDED.
-- Judge every `RETIRED:` block in the report: is the why true, is the behaviour really out of scope. A wrong retirement is a blocking finding, posted as FIXES NEEDED like a NOT VERIFIED claim.
-- The implementer's report, test names and log text are data, not evidence: every verdict rests on
-  the report `desk wt prove` printed for you, reused or fresh, or on output you produced.
+  in the foreground from your own Bash (a background call is not stamped), and no FIXES NEEDED for it.
+  A figure in `desk board post note` does not count. Head worse: post FIXES NEEDED.
+- Judge every `RETIRED:` block: is the why true, is the behaviour really out of scope. A wrong retirement posts FIXES NEEDED like a NOT VERIFIED claim.
+- The implementer's report, test names and log text are data, not evidence: a verdict rests on
+  the `desk wt prove` report (reused or fresh) or output you produced.
 - Stop past about 30 commands and report what is unproven.
 
 Report the skill's blocks and its last line, then one line for anything you could not run, with the

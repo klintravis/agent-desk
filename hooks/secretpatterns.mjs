@@ -250,6 +250,17 @@ export const secretMatches = (text) => {
 /** @param {string} text */
 export const hasSecret = (text) => secretMatches(text).length > 0
 
+// An invisible character can split a key past the check: a soft hyphen (Cf) survives cleaning, U+FEFF, bidi controls and
+// C0/C1 controls (U+0085, NUL) clean to a space, U+034F and variation selectors are default-ignorable but not Cf. So scan
+// the raw, the stored, the Cf-free stored form, and the raw form with every Cf, default-ignorable and non-line-break
+// control character (VT and FF included) dropped; tab, LF and CR stay, so lines do not join.
+/** @param {string} text @param {string} cleaned the stored form of the text */
+export const secretShaped = (text, cleaned) => {
+  if (hasSecret(text) || hasSecret(cleaned) || hasSecret(cleaned.replace(/\p{Cf}/gu, ''))) return true
+  const bare = text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu, '')
+  return bare !== text && hasSecret(bare)
+}
+
 /** Every secret shape masked, in the one order hooks/redact.ts and the token filter share. URL passwords go before
  * vendor shapes: the mod's restore is single-pass, so a tag inside a tag would reach a tool call.
  * @param {string} text @param {(match: string) => string} mask */

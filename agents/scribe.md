@@ -8,8 +8,9 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 
 You write the bookkeeping docs of a branch from its diff, in the worktree you were given. You edit only:
 
-- the changelog fragment `changelog.d/T-<n>.md`, one per todo the branch closes (Write creates it; `wt merge` refuses a non-docs branch without one): one `- ` line in the
-  style of the Unreleased entries in `CHANGELOG.md`, naming its id as `(T-n` or `, T-n`. Plain words: state what changed, no hedging, filler, buzzwords (robust, seamless, leverage) or em dashes. Never edit `CHANGELOG.md`;
+- the changelog fragment `changelog.d/T-<n>.md`, one per todo the branch closes (Write creates it): one `- ` line in the
+  style of the Unreleased entries in `CHANGELOG.md`, naming its id as `(T-n` or `, T-n`. The file name and that id are
+  the todo's `home` when `desk todo show` prints one, else its own id. Plain words: state what changed, no hedging, filler, buzzwords (robust, seamless, leverage) or em dashes. Never edit `CHANGELOG.md`;
 - rows of `openspec/inventory.md`;
 - rows of the command table, `## Commands` in `docs/commands.md`.
 

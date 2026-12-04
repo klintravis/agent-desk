@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "board.jsonl line",
-  "description": "One post on the claim board. Written by `desk board post`, `desk board stamp` and `desk wt`. A stamp line copies the slug (and repo) and the from of the line it stamps.",
+  "description": "One post on the claim board. Written by `desk board post`, `desk board stamp` and `desk wt`. A stamp line copies the slug (and repo) and the from of the line it stamps. A carried owner MERGE (wt rebase, wt finish, wt merge --ready) stays from: owner, and names the session that carried it in carriedBy.",
   "type": "object",
   "required": ["ts", "from", "kind", "slug"],
   "additionalProperties": false,
@@ -9,6 +9,7 @@
     "v": { "const": 1 },
     "ts": { "type": "string", "minLength": 1 },
     "from": { "type": "string", "minLength": 1 },
+    "carriedBy": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,8}$", "description": "On a carried owner MERGE (from: owner) posted by a session: that session's id. Written only by the carries in desk wt, never by desk board post; the merge gate does not read it." },
     "kind": { "enum": ["claim", "release", "ci", "check", "merged", "verdict", "note", "validation", "stamp"] },
     "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
     "text": { "type": "string" },

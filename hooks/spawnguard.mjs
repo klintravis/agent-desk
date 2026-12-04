@@ -1,6 +1,7 @@
 // Spawn tier guard (T-979): in a desk, an `agent-desk:<type>` Agent call ranked below its type's tier (`tiers` of `desk home --json`)
 // is denied, naming the model and effort to pass. Pure and Node-free like suiteguard.mjs; the CLI imports tiersOf from here.
 // Fails open: no table, a type with no tier, a model outside the board's order. No escape flag: a spawn at the tier always passes.
+import { deskType, REVIEWER_TIER } from './agenttypes.mjs';
 import { EFFORTS, MODELS, rankOf, rankParts } from './verdictstamp.mjs';
 
 /**
@@ -35,10 +36,14 @@ export function frontMatter(text) {
 }
 
 /**
- * The desk agent type of a `subagent_type`, safe as a file name; undefined for any other type.
- * @param {string | undefined} t
+ * The `tiers` key a desk type is judged by, or undefined when it has none. A lens or PR reviewer runs at the review rows, which name `reviewer`.
+ * @param {string | undefined} type @param {Record<string, string> | null | undefined} tiers
  */
-export const deskType = (t) => /^agent-desk:([\w.-]+)$/.exec(t ?? '')?.[1];
+export function tierKey(type, tiers) {
+  if (!type || !tiers) return undefined;
+  const key = REVIEWER_TIER.has(type) && !Object.hasOwn(tiers, type) ? 'reviewer' : type;
+  return Object.hasOwn(tiers, key) ? key : undefined;
+}
 
 /**
  * The denial for a spawn below its type's tier, else null. The rank is the call's model and effort, each falling back to the agent file's.
@@ -48,7 +53,9 @@ export const deskType = (t) => /^agent-desk:([\w.-]+)$/.exec(t ?? '')?.[1];
  * @returns {string | null}
  */
 export function spawnDenial(call, file, tiers) {
-  const type = deskType(call.subagent_type), tier = type && tiers && Object.hasOwn(tiers, type) ? tiers[type] : undefined;
+  const type = deskType(call.subagent_type);
+  const key = tierKey(type, tiers);
+  const tier = key && tiers ? tiers[key] : undefined;
   if (typeof tier !== 'string') return null;
   const rank = rankOf(call.model ?? file.model ?? '', call.effort ?? file.effort);
   const [m, e] = rankParts(rank), [tm, te] = rankParts(tier);

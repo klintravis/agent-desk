@@ -4,7 +4,7 @@ export type DeskStatus = {
   at: string
   decisions: { id: string; title: string; context?: string | null; options?: { label: string; why?: string }[]; preview?: { id: string; kind: string; title: string; parent?: string; labels?: string[] }[] }[]
   active: { id: string; title: string; status: string; [k: string]: unknown }[]
-  /** Open, blocked and active todos except an active one on a branch or claim (that one is in Work); active first, then by priority; never owner decisions, nor ideas unless active. */
+  /** Open, blocked and active todos except an active one on a branch or claim (that one is in Work); active first, then by priority; never owner decisions, nor ideas or debt unless active. */
   todos?: { id: string; title: string; status: string; [k: string]: unknown }[]
   /** Open todos by kind, owner area left out; absent from an older CLI (`measure` too). */
   counts?: { work: number; watch: number; measure?: number; parked: number }
@@ -15,8 +15,11 @@ export type DeskStatus = {
   prs: { slug: string; number: number; decision: string; comments: number; unresolved: number; sinceHead: number }[] | null
   teammatePrs: { repo: string; number: number; author: string; title: string; ci: 'success' | 'failure' | 'error' | 'pending' | 'expected' | 'none'; draft: boolean }[] | null
   overlaps: string[] | null
+  /** Each open stack PR with its member slugs; absent when none. */
+  stackPrs?: { repo: string; number: number; decision: string; ci: 'success' | 'failure' | 'error' | 'pending' | 'expected' | 'none'; members: string[] }[]
   /** Absent from an older CLI. */
-  checks?: { slots: { slot: number | 'fast'; slug: string; sha: string; kind: string; since: number }[]; waiting: { slug: string; since: number }[] }
+  disk?: { path: string; free: number; floor: number } | null;
+  checks?: { slots: { slot: number | 'fast'; slug: string; sha: string; kind: string; since: number; progress?: { step: string | null; done: number; failed: number; firstFail: string | null; expectedMin?: number; etaMin?: number } | null }[]; waiting: { slug: string; since: number; sha?: string; kind?: string }[] }
   tokens: { calls: number; fresh: number; cached: number; out: number } | null
   /** The active user layer: tasks below the shared value and values of the user file a floor raised; null when none is active. */
   user: {

@@ -239,26 +239,33 @@ test("wt merge is denied while a review-type child of the calling loop is pendin
     return 'deny' in r ? r.deny : 'ran'
   }
   const reviewer = { id: 'rev1', type: 'agent-desk:reviewer', description: 'd', status: 'running', parentId: 'lead1' }
-  const held = 'a reviewer of this loop is still running (reviewer): wait for its report, then merge'
+  const held = (target: string) => `a reviewer of this loop is still running (reviewer) and holds every merge, ${target} included: wait for its report, then merge`
 
   agents = [reviewer]
-  for (const tool of ['Bash', 'PowerShell', 'Monitor']) expect([tool, await call(tool, 'desk wt merge s', 'lead1')]).toEqual([tool, held])
+  for (const tool of ['Bash', 'PowerShell', 'Monitor']) expect([tool, await call(tool, 'desk wt merge s', 'lead1')]).toEqual([tool, held('s')])
   expect(await call('Bash', 'desk wt merge s', 'lead2')).toBe('ran') // another loop's reviewer
   reads = 0
   expect(await call('Bash', 'git commit -m "desk wt merge s"', 'lead1')).toBe('ran')
   expect(reads).toBe(0) // quoted words: the list is not read
 
   agents = [{ ...reviewer, parentId: undefined, status: 'pending' }]
-  expect(await call('Bash', 'desk wt merge --ready')).toBe(held) // the main loop's own child
+  const unread = 'a reviewer of this loop is still running (reviewer): wait for its report, then merge' // a reviewer under no lead holds --ready too
+  expect(await call('Bash', 'desk wt merge --ready')).toBe(unread) // the main loop's own child
 
-  const lead = { id: 'lead1', type: 'agent-desk:lead', description: 'd', status: 'running' }
+  const lead = { id: 'lead1', type: 'agent-desk:lead', description: 'Lead s T-1', status: 'running' }
   agents = [lead, reviewer]
-  expect(await call('Bash', 'desk wt merge --ready')).toBe(held) // a lead's reviewer holds the main loop
+  expect(await call('Bash', 'desk wt merge bar')).toBe('ran') // a lead's reviewer holds only its slug's merge
+  expect(await call('Bash', 'desk wt merge --ready')).toBe('reviewers of s are still running: run desk wt merge --ready --skip s') // T-1171
+  expect(await call('Bash', 'desk wt merge --ready --skip s')).toBe('ran')
+  expect(await call('Bash', 'desk wt merge s')).toBe('a reviewer of s is still running (reviewer): wait for its report, then merge')
+  agents = [{ ...lead, description: 'd' }, reviewer]
+  const noSlug = 'a reviewer under a lead whose description names no slug (want "Lead <slug> T-n") is still running (reviewer) and holds every merge: wait for its report, then merge'
+  for (const cmd of ['desk wt merge --ready', 'desk wt merge --ready --skip s', 'desk wt merge bar']) expect([cmd, await call('Bash', cmd)]).toEqual([cmd, noSlug])
   agents = [lead, { ...reviewer, status: 'completed' }]
   expect(await call('Bash', 'desk wt merge --ready')).toBe('ran')
 
   agents = [{ ...reviewer, status: 'waiting' }] // on its own background check
-  expect(await call('Bash', 'desk wt merge s', 'lead1')).toBe(held)
+  expect(await call('Bash', 'desk wt merge s', 'lead1')).toBe(held('s'))
 
   agents = [{ ...reviewer, status: 'completed' }]
   for (const tool of ['Bash', 'PowerShell', 'Monitor']) expect([tool, await call(tool, 'desk wt merge s', 'lead1')]).toEqual([tool, 'ran'])
@@ -303,4 +310,105 @@ test('an agent-desk spawn below its tier from `home --json` is denied in a desk 
   await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: false })
   expect(await spawn({ subagent_type: 'agent-desk:lead', model: 'haiku', effort: 'low' })).toBe('ran')
   expect(reads).toBe(0)
+})
+
+test('a lead spawn at a token cap is denied from the cap file; other types read no file; no file or no desk allows', async ($, on) => {
+  let inDesk = true, file: string | null = '', reads = 0
+  const answer = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => (e.argv[2] === 'home' ? (inDesk ? answer(0, JSON.stringify({ home: '/desk', scratch: '/scratch', suiteLines: [], tiers: { lead: 'opus/medium' } })) : answer(1, '')) : answer(0, '{}')))
+  on('fs.read', (_$, e) => {
+    if (!e.path.replace(/\\/g, '/').endsWith('/token-caps.json')) return { value: '' }
+    reads++
+    if (file === null) throw new Error('ENOENT')
+    return { value: file }
+  })
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  const spawn = async (input: object) => {
+    const r = await $.tool.call({ tool: 'Agent', description: 'Lead caps T-4', prompt: 'p', model: 'opus', effort: 'medium', ...input } as never)
+    return ('deny' in r ? r.deny : undefined) ?? 'ran'
+  }
+  file = JSON.stringify({ until: Date.now() + 3_600_000, day: { used: 2_500_000, cap: 2_000_000 }, todos: [] })
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  expect(await spawn({ subagent_type: 'agent-desk:lead' })).toBe('Token cap reached: today used 2.5M of tokenCapDay 2.0M fresh tokens; no new lead or stream starts (raise it: desk settings set tokenCapDay <n>)')
+  expect(reads).toBe(1)
+  expect((await spawn({ subagent_type: 'agent-desk:lead', model: 'sonnet' })).startsWith('agent-desk: lead runs at opus/medium')).toBe(true) // the tier deny wins first
+  reads = 0
+  for (const t of ['agent-desk:implementer', 'Explore']) expect([t, await spawn({ subagent_type: t })]).toEqual([t, 'ran'])
+  expect(reads).toBe(0) // only a lead spawn reads the cap file
+
+  file = null
+  expect(await spawn({ subagent_type: 'agent-desk:lead' })).toBe('ran') // the read rejects: fail open
+  expect(reads).toBe(1)
+
+  file = JSON.stringify({ until: Date.now() + 3_600_000, day: { used: 2_500_000, cap: 2_000_000 }, todos: [] })
+  inDesk = false
+  reads = 0
+  await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: false })
+  expect(await spawn({ subagent_type: 'agent-desk:lead' })).toBe('ran')
+  expect(reads).toBe(0)
+})
+
+test('a lens-reviewer spawn is held to the reviewer tier when no settings row names it', async ($, on) => {
+  on('process.run', (_, e) => ({ value: { exitCode: 0, stdout: e.argv[2] === 'home' ? JSON.stringify({ home: '/desk', scratch: null, suiteLines: [], tiers: { reviewer: 'opus/high' } }) : '{}', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('fs.read', () => ({ value: '' }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  const r = await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'p', subagent_type: 'agent-desk:lens-reviewer', model: 'haiku' } as never)
+  expect('deny' in r ? r.deny : 'ran').toContain('runs at opus/high')
+})
+
+test('a review spawn takes the review guard deny, fails open on a guard failure, and the tier deny wins first', async ($, on) => {
+  const deny = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 's is behind origin/main by 1' } })
+  let guard: 'deny' | 'throw' | 'junk' | 'exit' = 'deny', calls = 0, inDesk = true, stdin = ''
+  const answer = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => {
+    if (e.argv[2] === 'home') return inDesk ? answer(0, JSON.stringify({ home: '/desk', scratch: null, suiteLines: [], tiers: { reviewer: 'opus/high' } })) : answer(1, '')
+    if (!String(e.argv[1]).endsWith('/scripts/review-guard.mjs')) return answer(0, '{}')
+    calls++
+    stdin = e.init?.stdin ?? ''
+    if (guard === 'throw') throw new Error('timed out')
+    return guard === 'junk' ? answer(0, 'not json') : answer(guard === 'exit' ? 1 : 0, deny)
+  })
+  on('fs.read', () => ({ value: '' }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: 0 }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/worktree' }))
+  on('session.root', () => ({ value: '/desk' }))
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  const spawn = async (subagent_type: string, model = 'opus') => {
+    const r = await $.tool.call({ tool: 'Agent', description: 'd', prompt: 'review /w/adesk-s', subagent_type, model, effort: 'high' } as never)
+    return ('deny' in r ? r.deny : undefined) ?? 'ran'
+  }
+  await $.session.start({ cwd: '/desk', surface: 'terminal', isInteractive: false })
+  expect(await spawn('agent-desk:reviewer')).toBe('s is behind origin/main by 1')
+  expect(await spawn('validator')).toBe('s is behind origin/main by 1')
+  expect(JSON.parse(stdin)).toEqual({ cwd: '/worktree', tool_input: { subagent_type: 'validator', prompt: 'review /w/adesk-s' } })
+  expect(await spawn('lens-reviewer')).toBe('s is behind origin/main by 1')
+  expect(await spawn('agent-desk:structure-reviewer')).toBe('s is behind origin/main by 1')
+  expect(calls).toBe(4)
+  expect(await spawn('agent-desk:implementer')).toBe('ran')
+  expect(calls).toBe(4) // only the four review types call the script
+  expect(await spawn('agent-desk:reviewer', 'haiku')).toContain('runs at opus/high')
+  expect(calls).toBe(4) // the tier deny wins before the script runs
+  for (const g of ['throw', 'junk', 'exit'] as const) {
+    guard = g
+    expect([g, await spawn('agent-desk:reviewer')]).toEqual([g, 'ran'])
+  }
+  expect(calls).toBe(7)
+  guard = 'deny'
+  inDesk = false
+  await $.session.start({ cwd: '/elsewhere', surface: 'terminal', isInteractive: false })
+  expect(await spawn('agent-desk:reviewer')).toBe('ran')
+  expect(calls).toBe(7) // outside a desk the script is not called
 })

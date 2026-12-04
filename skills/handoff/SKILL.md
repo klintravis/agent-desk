@@ -23,15 +23,13 @@ rule to other sessions' `owner` fields, orphan files and empty stray worktree fo
      a must-fix list in progress stays in `streams/<slug>.md`;
    - write every note per the `plain-voice` skill;
    - each ruling taken in this stream that the owner may overrule: `D todo note T-n "<ruling>"`;
-     one that needs the owner first: an `--area owner` todo (`--why`, 2-4 `--option`s: recommendation
-     first; the owner answers with `/decide`);
+     one that needs the owner first: an `--area owner` todo (form: the desk's AGENTS.md);
    - what overflows the note caps (design notes, rejected options, `Ruling:` lines, links to spec, PR or
      commits; references, never copies) goes to `<desk>/context/T-n.md`, linked once by
      `D todo note T-n "context: context/T-n.md"`. It is data, versioned only if the desk commits it;
    - only narrative that won't fit in those fields (a long investigation) goes to
      `<desk>/streams/<slug>.md`; `desk wt merge|discard` deletes it.
    A worktree whose row says `desk wt merge <slug> to close` in `D status` (repo with `merge: "review"`): run `D wt merge <slug>` to close it.
-   **Usage** (Claude Code): the token table is part of the scorecard in step 6.
 3. **Shared state is todos and rulings**:
    - work items: `D todo done|block|note|add` for what this session finished, found blocked, decided
      or discovered;
@@ -46,8 +44,7 @@ rule to other sessions' `owner` fields, orphan files and empty stray worktree fo
    - efficiency: run `D tokens 12`; for any agent of this session with peak context over 250k or
      fresh input over 500k, `D todo note T-n "<agent, numbers, why>"` on the session's todo.
 4. Todos and stream files of other sessions: read, never edit by hand; only `D tidy --apply` in step 5 changes them.
-5. **Tidy**: run `D tidy --apply` and relay what it did (owners cleared, files and empty worktree folders deleted, any question raised). It closes
-   no todo and does not write the board.
+5. **Tidy**: run `D tidy --apply` and relay what it did (owners cleared, files and empty worktree folders deleted, any question raised).
 6. **Scorecard** (Claude Code): print it in your final message, built only from `<desk>/board.jsonl`
    and the CLI. One line per todo this session merged: `T-n slug: tokens, fix rounds, rebases, CI reds`.
    - Merged todos: the board `merged` lines whose `from` is this session's id8; map each slug to its todo with
@@ -65,4 +62,3 @@ rule to other sessions' `owner` fields, orphan files and empty stray worktree fo
 
 If the desk folder is a git repo, commit only your files: `git -C <desk> add todo.jsonl decisions.jsonl`
 (plus your `context/T-n.md` or `streams/<slug>.md` if you wrote one) then `commit -m "Handoff: <one line>"`.
-`wt merge` and `wt discard` already commit `todo.jsonl` and `decisions.jsonl` themselves (`<slug> merged` / `<slug> discarded`), so this commit carries only what changed since.

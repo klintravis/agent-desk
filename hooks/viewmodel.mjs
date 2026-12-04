@@ -1,7 +1,7 @@
 // @ts-check
 // The status as the Desk pane and the VS Code view draw it, as plain data: tones, not colours. The rules (tones, groups, words) are
-// in statusrules.mjs. Imports only that file, so the same bytes run from hooks/ and vscode/ (the vsix packages only vscode/;
-// vscode/viewmodel.mjs is a byte-equal copy, a test keeps it so). The extension host is CommonJS and loads it with import().
+// in statusrules.mjs. Imports only that file. The extension host is CommonJS: vscode/extension.js loads this file from the
+// kit it ships with, with import().
 import { LOOK, branchState, count, overlapRows, prText, reviewOf, rootCiTone, say, teammateTone } from './statusrules.mjs';
 
 /** @typedef {import('../types').DeskStatus} DeskStatus */
@@ -19,6 +19,56 @@ const githubUrl = (u) => typeof u === 'string' && u.startsWith('https://github.c
 
 /** @param {NonNullable<DeskStatus['todos']>[number]} x @returns {TodoRow} */
 const todoRow = (x) => ({ id: x.id, about: String(x.summary || x.title), state: x.state ? String(x.state) : undefined, next: x.next ? String(x.next) : undefined });
+
+/** @typedef {NonNullable<DeskStatus['checks']>['slots'][number]} CheckSlot */
+/** @param {DeskStatus} s @param {CheckSlot} c */
+const heldMin = (s, c) => Math.round((Date.parse(s.at) - c.since) / 60000);
+
+// One held slot as the Desk view draws it; bar only when status gave an expected time, its value capped at max.
+/** @param {DeskStatus} s @param {CheckSlot} c */
+const checkRow = (s, c) => {
+  const p = c.progress, m = heldMin(s, c), label = `${c.slug} · ${m} min`;
+  return {
+    label, step: p?.step ?? null, tests: p ? `${p.done} tests · ${p.failed} failed` : null, firstFail: p?.firstFail ?? null,
+    bar: p?.expectedMin ? { value: Math.min(m, p.expectedMin), max: p.expectedMin, text: `${c.slug} check: ${m} of about ${p.expectedMin} min, ETA ${p.etaMin} min` } : null,
+  };
+};
+
+// ---- Setup rows of the Settings page: the CLI's `health` rows plus the VS Code settings the CLI cannot read ----
+/** @typedef {{ id: string, state: string, text: string, fix: string, copy?: boolean }} SetupRow */
+/** @typedef {{ workspaceFolderValue?: unknown, workspaceValue?: unknown, globalValue?: unknown, defaultValue?: unknown }} Inspected */
+/** @typedef {{ bad: unknown[], state: 'warn' | 'fail', why: string, good: string, services?: true }} EditorRow */
+
+/** @type {Record<string, EditorRow>} */
+export const EDITOR_ROWS = {
+  'chat.useAgentsMdFile': { bad: [false], state: 'fail', why: 'Copilot does not read AGENTS.md', good: 'true' },
+  'chat.mcp.autostart': { bad: ['never'], state: 'warn', why: 'the comms server does not start with the chat', good: 'newAndOutdated', services: true },
+};
+// First set layer wins, as VS Code resolves them.
+const LAYERS = /** @type {const} */ ([['workspaceFolderValue', 'the workspace folder settings'], ['workspaceValue', 'the workspace settings'], ['globalValue', 'the user settings'], ['defaultValue', 'the default']]);
+const COPY = /^\.\/desk [\w .<>-]+$/;
+
+/** @param {string} id @param {EditorRow} e @param {Inspected} [seen] @returns {SetupRow} */
+function editorRow(id, e, seen) {
+  const set = LAYERS.find(([k]) => seen?.[k] !== undefined);
+  if (!set) return { id, state: 'ok', text: `${id} is not set`, fix: '' };
+  const [key, layer] = set, value = seen?.[key], is = `${id} is ${JSON.stringify(value)} in ${layer}`;
+  if (!e.bad.includes(value)) return { id, state: 'ok', text: is, fix: '' };
+  return { id, state: e.state, text: `${is}: ${e.why}`, fix: `set ${id} to ${e.good} in ${key === 'defaultValue' ? 'the user settings' : layer}` };
+}
+
+/**
+ * The rows the Settings page draws. The editor rows only make sense with Copilot, so they follow an `agent-files` row; `copy` is the
+ * host's own decision (a fix that is one ./desk command), never taken from the row it was given.
+ * @param {SetupRow[]} health the `health` rows of `desk settings --json`
+ * @param {(key: string) => Inspected | undefined} inspect `getConfiguration().inspect`
+ * @returns {SetupRow[]}
+ */
+export function setupRows(health, inspect) {
+  const has = (/** @type {string} */ id) => health.some((r) => r.id === id);
+  const editor = has('agent-files') ? Object.entries(EDITOR_ROWS).filter(([, e]) => !e.services || has('server-entry')).map(([id, e]) => editorRow(id, e, inspect(id))) : [];
+  return [...health, ...editor].map(({ copy: _given, ...r }) => (COPY.test(r.fix) ? { ...r, copy: true } : r));
+}
 
 const SESSIONS = 3;
 const TODOS = 8;
@@ -101,7 +151,7 @@ export function viewModel(s) {
       tokens: s.tokens ? `fresh ${count(s.tokens.fresh)} · cached ${count(s.tokens.cached)} · out ${count(s.tokens.out)} · ${s.tokens.calls} calls` : 'unavailable',
       counts: s.tokens ? { fresh: s.tokens.fresh, cached: s.tokens.cached, out: s.tokens.out, calls: s.tokens.calls } : null,
       overlaps: s.overlaps === null ? null : files,
-      checks: s.checks ? { slots: s.checks.slots.map((c) => `${c.slug} · ${Math.round((Date.parse(s.at) - c.since) / 60000)} min`), waiting: s.checks.waiting.length } : null,
+      checks: s.checks ? { slots: s.checks.slots.map((c) => `${c.slug} · ${heldMin(s, c)} min`), waiting: s.checks.waiting.length, progress: s.checks.slots.map((c) => checkRow(s, c)) } : null,
       roots: s.roots.map((r) => `${r.id} · ${r.merge ? `${r.merge} · ` : ''}${r.kind === 'folder' ? 'folder' : `${r.defaultBranch} @${r.sha?.slice(0, 7) || '?'} · ${r.ci ? `CI ${r.ci}` : 'no CI'}`} · ${r.path}`),
     },
     asOf: `As of ${s.at.slice(0, 16).replace('T', ' ')}Z`,

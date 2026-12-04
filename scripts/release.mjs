@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// Release helper: `bump <version>`, `notes <tag>` and `publish <tag>`. No dependencies.
+// Release helper: `bump [<version>]` (no version: the next major), `bump-merge` (the next minor, run after each merge),
+// `notes <tag>` and `publish <tag>`. No dependencies.
 import { readFileSync, writeFileSync, readdirSync, unlinkSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { join, dirname, relative, resolve, basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { isMain } from '../lib/config.mjs';
+import { join, relative, resolve, basename } from 'node:path';
+import { isMain, KIT as ROOT } from '../lib/config.mjs';
 import { hasSecret, secretMatches } from '../hooks/secretpatterns.mjs';
+import { kitFiles } from '../vscode/bundle.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_REPO = 'klintravis/agent-desk';
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const VERSION = /("version"\s*:\s*")([^"]*)(")/;
@@ -79,22 +79,50 @@ export function bump(version, root = ROOT, date = new Date().toLocaleDateString(
   const lines = [old, ...frags.map((f) => f.line)].filter(Boolean).join('\n');
   const gaps = changelogGaps(`## Unreleased\n${lines}`);
   if (gaps.length) throw new Error(`CHANGELOG.md: ${gaps.join('; ')}`);
-  // An addon's lockfile repeats its version; `npm ci` and the comms manifest test read it. Parsed before any write.
+  const writeVersion = versionWriter(root, version);
+  // The fragments' lines follow the legacy Unreleased lines, all under the new version heading.
+  const next = log.replace(/^## Unreleased(?: - [^\r\n]*)?[ \t]*\r?\n[\s\S]*?(?=^## |(?![\s\S]))/m, () => `## Unreleased\n\n## ${version} - ${date}\n\n${lines}\n\n`);
+  if (next === log) throw new Error('CHANGELOG.md has no ## Unreleased heading to move');
+  writeFileSync(join(root, 'CHANGELOG.md'), next);
+  writeVersion();
+  // The README's bootstrap installs name the release tag, so a new user does not get the default branch.
+  writeFileSync(join(root, 'README.md'), read(root, 'README.md').replace(INSTALL, `$1#v${version}`));
+  for (const f of frags) unlinkSync(join(root, f.file));
+}
+
+// Parses every addon lock now and returns the writes of `version` into each manifest and lock, so a corrupt lock throws before any write.
+// An addon's lockfile repeats its version; `npm ci` and the comms manifest test read it.
+function versionWriter(root, version) {
   const locks = manifests(root).filter((m) => m.startsWith('addons/')).map((f) => join(root, f.replace(/package\.json$/, 'package-lock.json'))).filter(existsSync).map((file) => {
     const j = JSON.parse(readFileSync(file, 'utf8'));
     j.version = version;
     if (j.packages?.['']) j.packages[''].version = version;
     return [file, j];
   });
-  // The fragments' lines follow the legacy Unreleased lines, all under the new version heading.
-  const next = log.replace(/^## Unreleased(?: - [^\r\n]*)?[ \t]*\r?\n[\s\S]*?(?=^## |(?![\s\S]))/m, () => `## Unreleased\n\n## ${version} - ${date}\n\n${lines}\n\n`);
-  if (next === log) throw new Error('CHANGELOG.md has no ## Unreleased heading to move');
-  writeFileSync(join(root, 'CHANGELOG.md'), next);
-  for (const f of manifests(root)) writeFileSync(join(root, f), read(root, f).replace(VERSION, `$1${version}$3`));
-  for (const [file, j] of locks) writeFileSync(file, JSON.stringify(j, null, 2) + '\n');
-  // The README's bootstrap installs name the release tag, so a new user does not get the default branch.
-  writeFileSync(join(root, 'README.md'), read(root, 'README.md').replace(INSTALL, `$1#v${version}`));
-  for (const f of frags) unlinkSync(join(root, f.file));
+  return () => {
+    for (const f of manifests(root)) writeFileSync(join(root, f), read(root, f).replace(VERSION, `$1${version}$3`));
+    for (const [file, j] of locks) writeFileSync(file, JSON.stringify(j, null, 2) + '\n');
+  };
+}
+
+// The version between releases: minor plus one, patch 0, in the manifests and locks only. '' while nothing is unreleased,
+// so the commit right after a `bump` (the one a release is tagged on) keeps the release version.
+export function bumpMerge(root = ROOT) {
+  const m = SEMVER.exec(agreed(root));
+  if (!m) throw new Error(`version must be x.y.z, got ${versions(root)[0]}`);
+  if (!section(read(root, 'CHANGELOG.md'), 'Unreleased') && !fragments(root).length) return '';
+  const version = `${m[1]}.${Number(m[2]) + 1}.0`;
+  versionWriter(root, version)();
+  return version;
+}
+
+// `bump` with no version: one major above the newest v<x.y.z> tag reachable from main.
+export function nextMajor(root = ROOT) {
+  let tags = '';
+  try { tags = gitIn(root, 'tag', '--merged', 'main', '--list', 'v*', '--sort=-v:refname'); } catch { /* no main: same answer as no tag */ }
+  const m = tags.split('\n').map((t) => SEMVER.exec(t.trim().slice(1))).find(Boolean); // every listed name starts with v
+  if (!m) throw new Error('no v<x.y.z> tag on main: pass the version');
+  return `${Number(m[1]) + 1}.0.0`;
 }
 
 // The branch's changelog entries: `changelog.d/T-<n>.md`, one `- ` line each, in todo-number order. Other files are ignored.
@@ -118,11 +146,31 @@ export function notes(tag, root = ROOT) {
 
 const gitIn = (dir, ...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-// The tree `publish` pushes: the ref's top-level entries named in KEEP. Root entries are `<mode> <type> <sha>\t<name>`;
-// the kept subtrees are reused as they are, the ref is not touched.
+const mktree = (dir, entries) => execFileSync('git', ['-C', dir, 'mktree', '-z'], { encoding: 'utf8', input: entries.map((e) => e + '\0').join('') }).trim();
+// One tree from `<mode> <type> <sha>\t<path>` entries: a path with folders becomes nested trees.
+function nest(dir, entries) {
+  const top = [], sub = new Map();
+  for (const e of entries) {
+    const tab = e.indexOf('\t'), path = e.slice(tab + 1), slash = path.indexOf('/');
+    if (slash < 0) { top.push(e); continue; }
+    const name = path.slice(0, slash);
+    sub.set(name, [...(sub.get(name) ?? []), e.slice(0, tab + 1) + path.slice(slash + 1)]);
+  }
+  return mktree(dir, [...top, ...[...sub].map(([name, es]) => `040000 tree ${nest(dir, es)}\t${name}`)]);
+}
+
+// The tree `publish` pushes: the ref's top-level entries named in KEEP, plus the add-on files the ref's package.json `files`
+// lists under addons/ (each one a file: a folder there would ship the add-on's tests and server). Root entries are
+// `<mode> <type> <sha>\t<name>`; the kept subtrees are reused as they are, the ref is not touched.
 export function publishTree(dir, ref) {
   const kept = gitIn(dir, 'ls-tree', '-z', ref).split('\0').filter((e) => KEEP.has(e.slice(e.indexOf('\t') + 1)));
-  return execFileSync('git', ['-C', dir, 'mktree', '-z'], { encoding: 'utf8', input: kept.map((e) => e + '\0').join('') }).trim();
+  const { files = [] } = JSON.parse(gitIn(dir, 'show', `${ref}:package.json`));
+  const addons = [...new Set(files.filter((f) => f.startsWith('addons/')))];
+  const found = addons.length ? gitIn(dir, 'ls-tree', '-z', ref, '--', ...addons).split('\0').filter(Boolean) : [];
+  const blobs = new Set(found.filter((e) => e.split(' ')[1] === 'blob').map((e) => e.slice(e.indexOf('\t') + 1)));
+  const bad = addons.filter((f) => !blobs.has(f));
+  if (bad.length) throw new Error(`package.json files must name each add-on file, not a folder or a missing path: ${bad.join(', ')}`);
+  return nest(dir, [...kept, ...found]);
 }
 
 // These two are the secret check's own code and fixtures: they hold secret-shaped text on purpose. They are scanned, and
@@ -141,13 +189,13 @@ function textOf(blob) {
   return blob.subarray(0, 8000).includes(0) ? null : blob.toString('utf8');
 }
 
-// The files of the pushed tree `tree` (regular, text) that the secret check flags; an allowed file only when its flagged strings differ from the pin.
-// Blobs come through one `git cat-file --batch`.
-export function secretFiles(dir, tree) {
+// The files of `tree` (regular, text, and named by `only` when given) that the secret check flags; an allowed file only when
+// its flagged strings differ from the pin. Blobs come through one `git cat-file --batch`.
+export function secretFiles(dir, tree, only = () => true) {
   const files = gitIn(dir, 'ls-tree', '-r', '-z', tree).split('\0').filter(Boolean).map((e) => {
     const tab = e.indexOf('\t'), [mode, , sha] = e.slice(0, tab).split(' ');
     return { mode, sha, name: e.slice(tab + 1) };
-  }).filter((f) => f.mode === '100644' || f.mode === '100755');
+  }).filter((f) => (f.mode === '100644' || f.mode === '100755') && only(f.name));
   const blobs = execFileSync('git', ['-C', dir, 'cat-file', '--batch'], { input: files.map((f) => f.sha + '\n').join(''), maxBuffer: 1 << 30 });
   const hits = [];
   let pos = 0;
@@ -163,7 +211,7 @@ export function secretFiles(dir, tree) {
   return hits;
 }
 
-// The public repo gets one commit per release: the tag's top-level entries named in KEEP, on top of
+// The public repo gets one commit per release: the tag's publishTree, on top of
 // its own main, so the private history and the private folders stay out. Never push a private branch or tag to it.
 // `gh(args)` (returns stdout), `pack(vscodeDir, outFile)` and `checkNames` (the path of the private-names script) are injected so a test never reaches the real gh, npx or name list; the real ones are wired in the isMain block.
 // Every refusal (names, secrets, an existing release asset) comes before `pack` and before the push. The vsix is built from the tag's tree in a temp worktree; the GitHub release follows the push, or a re-run of it.
@@ -175,7 +223,8 @@ export function publish(tag, root = ROOT, remote = 'public', { gh, pack, checkNa
   // The tag is resolved once: every later step reads this commit, so a tag moved mid-run cannot split the checks from the push.
   let at;
   try { at = git('rev-parse', '--verify', `${tag}^{commit}`); } catch { throw new Error(`no tag ${tag}`); }
-  try { git('diff', '--quiet', at, '--', ...manifests(root), 'CHANGELOG.md'); } catch { throw new Error(`${tag} does not match the checked-out version files`); }
+  // vscode/bundle.mjs too: the vsix kit scan below lists files with the checkout's kitFiles, the vsix build with the tag's.
+  try { git('diff', '--quiet', at, '--', ...manifests(root), 'CHANGELOG.md', 'vscode/bundle.mjs'); } catch { throw new Error(`${tag} does not match the checked-out version files or vscode/bundle.mjs`); }
   try { git('merge-base', '--is-ancestor', at, 'main'); } catch { throw new Error(`tag ${tag} is not on main`); }
   const tree = publishTree(root, at);
   // A tag already public with this tree is a re-run (the release step failed last time); another tree is refused.
@@ -196,6 +245,10 @@ export function publish(tag, root = ROOT, remote = 'public', { gh, pack, checkNa
     if (names.trim() !== 'check-names: no hits') throw new Error(`check-names did not report "check-names: no hits" (skipped or unclear): ${names.trim()}`);
     const leaks = secretFiles(root, tree);
     if (leaks.length) throw new Error(`the published files hold a secret: ${leaks.join(', ')}`);
+    // The vsix carries the kit bundleKit copies from the tag, which `files` picks, not KEEP: scan exactly those paths too.
+    const kit = new Set(kitFiles(join(tmp, 'src')));
+    const kitLeaks = secretFiles(root, at, (name) => kit.has(name));
+    if (kitLeaks.length) throw new Error(`the vsix kit holds a secret: ${kitLeaks.join(', ')}`);
     if (hasSecret(body)) throw new Error(`the release notes for ${tag} hold a secret`);
     // Read-only, so it runs before pack and the push: a refused run leaves the public repo untouched.
     const repo = ['--repo', RELEASE_REPO], assetName = basename(vsix);
@@ -227,19 +280,23 @@ export function publish(tag, root = ROOT, remote = 'public', { gh, pack, checkNa
     return commit;
   } finally {
     try { git('worktree', 'remove', '--force', join(tmp, 'src')); } catch { /* never added */ }
-    rmSync(tmp, { recursive: true, force: true });
+    // A held file (Windows) must not turn a finished publish into a failure, nor hide the real error of a failed one.
+    try { rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch (e) { console.warn(`release: could not remove ${tmp}: ${e.message}`); }
   }
 }
+
+// The private-names script publish runs: the one AGENT_DESK_CHECK_NAMES names, else this kit's own.
+export const namesScript = (env = process.env) => env.AGENT_DESK_CHECK_NAMES ? resolve(env.AGENT_DESK_CHECK_NAMES) : join(ROOT, 'scripts/check-names.mjs');
 
 // Run only as the entry point; isMain compares real paths, so a node_modules/agent-desk junction still runs it.
 if (isMain(import.meta.url)) {
   const [cmd, arg] = process.argv.slice(2);
   try {
-    if (cmd === 'bump' && arg) { bump(arg); console.log(`bumped to ${arg}`); }
+    if (cmd === 'bump') { const v = arg ?? nextMajor(); bump(v); console.log(`bumped to ${v}`); }
+    else if (cmd === 'bump-merge' && !arg) { const v = bumpMerge(); console.log(v ? `version ${v}` : `version stays ${versions()[0]}: nothing is unreleased`); }
     else if (cmd === 'notes' && arg) console.log(notes(arg));
     else if (cmd === 'publish' && arg) {
-      if (!process.env.AGENT_DESK_CHECK_NAMES) throw new Error('set AGENT_DESK_CHECK_NAMES to the path of the private-names check script');
-      const checkNames = resolve(process.env.AGENT_DESK_CHECK_NAMES);
+      const checkNames = namesScript();
       // stdout is returned (publish reads `release view`); stderr is piped so a failure's text is in publish's error.
       const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
       // One command string with a shell: Windows cannot spawn npx.cmd directly (as in scripts/test.mjs). The -o path is relative with forward slashes, so nothing needs quoting.
@@ -249,6 +306,6 @@ if (isMain(import.meta.url)) {
       };
       console.log(`published ${arg} as ${publish(arg, ROOT, 'public', { gh, pack, checkNames })}; release: https://github.com/${RELEASE_REPO}/releases/tag/${arg}`);
     }
-    else throw new Error('usage: release.mjs bump <x.y.z> | notes v<x.y.z> | publish v<x.y.z>');
+    else throw new Error('usage: release.mjs bump [<x.y.z>] | bump-merge | notes v<x.y.z> | publish v<x.y.z>');
   } catch (e) { console.error(`release: ${e.message}`); process.exit(1); }
 }

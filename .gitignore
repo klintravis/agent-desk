@@ -8,3 +8,4 @@ evals/results/
 vscode/kit/
 # claude plugin test writes config backups into the repo it runs in
 backups/
+screens/

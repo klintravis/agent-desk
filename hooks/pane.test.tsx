@@ -227,9 +227,9 @@ test('outside a desk the plugin is inert: no pane, no status, no edit guard', as
   expect('deny' in r).toBe(false)
 })
 
-const BAND = (surface: 'terminal' | 'desktop', hasSurvey = false) => ({
+const BAND = (surface: 'terminal' | 'desktop', hasSurvey = false, isCollapsed = false) => ({
   plugin: 'agent-desk', component: 'AbovePrompt', surface,
-  props: { hasSurvey, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  props: { hasSurvey, isCollapsed, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} },
 } as const)
 
 // A desk: `home` exits 0, `status --json` prints `status.s`, `decide` records.
@@ -771,6 +771,8 @@ test('pane: band shows decisions and near-full, hides when neither', async ($, o
   const usage = { pct: 10 }
   deskStub(on, status, [])
   const beneath = bandBeneath(on)
+  let reads = 0
+  on('state.get', (_$, e, next) => { if (e.key === 'status' || e.key === 'meters') reads++; return next(e) })
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: usage.pct * 10, window: 1000, percent: usage.pct }, rateLimits: [] } }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await wait()
@@ -779,6 +781,9 @@ test('pane: band shows decisions and near-full, hides when neither', async ($, o
   await ui.unmount()
   expect(await handsOn($, beneath, BAND('terminal'))).toBe(false) // drawn by the hook, not handed on
   expect(await handsOn($, beneath, BAND('terminal', true))).toBe(true) // a survey holds the band
+  reads = 0
+  expect(await handsOn($, beneath, BAND('terminal', false, true))).toBe(true) // collapsed: handed on before the status or meters are read
+  expect(reads).toBe(0)
 
   // Near full: the red row joins the decisions row.
   usage.pct = 85

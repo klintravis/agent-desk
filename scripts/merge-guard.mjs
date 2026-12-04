@@ -5,7 +5,8 @@
 // and a push or merge whose directory git did not answer for (timed out or did not start). Refused on a desk whose
 // desk.config.json does not load: every push or merge.
 // `desk sync` does not wire it, like edit-guard: the plugin's tool.call hook runs it; wire it by hand where
-// the plugin is not loaded. Reads the hook JSON on stdin. Exit 0 with no output = allow.
+// the plugin is not loaded. Reads the hook JSON on stdin. Exit 0 with no output = allow; exit 0 with the deny JSON = deny;
+// exit 1 with one stderr line `agent-desk merge-guard: ...` = an error of its own (the plugin hook logs it and allows). Never exit 2.
 // Usage: node merge-guard.mjs
 import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { parse, judge, reason, verdict } from '../hooks/mergeguard.mjs';
 import { findDesk, loadConfig } from '../lib/config.mjs';
-import { samePath } from '../lib/common.mjs';
+import { samePath, useRealGit } from '../lib/common.mjs';
 
 // What the shell would make of a path Node cannot read: ~, and Git Bash's /c/x on Windows.
 function native(dir) {
@@ -75,8 +76,13 @@ function check(input) {
   return null;
 }
 
-let hit = null;
-try { hit = check(JSON.parse(readFileSync(0, 'utf8'))); } catch {}
+let input, hit = null;
+useRealGit();
+try { input = JSON.parse(readFileSync(0, 'utf8')); } catch {} // no input is no command, not a guard error
+try { hit = check(input); } catch (e) {
+  process.stderr.write(`agent-desk merge-guard: ${String(e?.message ?? e).split('\n')[0]}\n`);
+  process.exitCode = 1;
+}
 if (hit) process.stdout.write(JSON.stringify({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason(hit.why, hit.prefix, hit.where) },
 }));

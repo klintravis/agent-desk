@@ -26,7 +26,12 @@ default `agent/<slug>`). The desk's agent rules reach you through the SubagentSt
    `DISPUTED: <item> - <evidence: file:line, command output>`. No agreement phrases: report what you checked.
 3. Name the data shape before you write logic. A new case belongs in a union, table or state machine,
    not one more `if` in an unrelated flow. Don't push a file past 1000 lines: split it by job first.
-4. Add or update a test for every behaviour you change, where the repo has tests. For a `feature`, commit
+4. **Test list first.** Before you plan or write a test, list the acceptance criteria and `git grep` the test
+   folders for each behaviour's words and function name. A criterion an existing test covers gets no new test:
+   name that test. For each test still needed, extend the closest existing test where it already builds the
+   case (one more assertion or table row). A new test case says in the commit body why it cannot extend that
+   one: `new-test: <file>: <test name> | <why>`.
+   Add or update a test for every behaviour you change, where the repo has tests. For a `feature`, commit
    the failing test first, alone, as `test: <behaviour>` with the body `red: <cmd> | exit <n>` (it must
    fail on the behaviour's assertion, not on a missing module), then the code. `<cmd>` in `red: <cmd>` is the
    claim's `accept:` command as written, one `red:` line per claim: `desk wt prove` runs each claim at the commit that names it. While looping run only the

@@ -9,6 +9,7 @@ const AGENTS = [
   { id: 'r1', type: 'reviewer', description: 'review', status: 'running' },
   { id: 'v1', type: 'agent-desk:verifier', description: 'verify, nested under a lead', status: 'running' },
   { id: 'l1', type: 'agent-desk:lead', description: 'lead', status: 'running' },
+  { id: 'lr1', type: 'agent-desk:lens-reviewer', description: 'one lens', status: 'running' },
   { id: 'x1', type: 'odd type!', description: 'odd', status: 'running' },
 ]
 type Child = { argv: readonly string[], cwd?: string, env?: Record<string, string> }
@@ -180,6 +181,15 @@ test('a MERGE from an agent that does not count is refused before it runs; block
     expect([tool, command, agentId, /reviewer or (a )?verifier/.test(reason(r))]).toEqual([tool, command, agentId, refused])
   }
   expect(ran.length).toBe(cases.filter(([, , , refused]) => !refused).length)
+})
+
+test('a lens-reviewer MERGE is refused before it runs; its FIXES NEEDED runs and is stamped lens-reviewer', async ($, on) => {
+  const { ran, children } = engine(on)
+  expect(reason(await $.tool.call({ tool: 'Bash', command: POST, agentId: 'lr1' } as never))).toMatch(/reviewer or (a )?verifier/)
+  expect([ran, children]).toEqual([[], []])
+  const fixes = 'desk board post verdict s "FIXES NEEDED @abcdef1 by opus/high security: x"'
+  expect(denied(await $.tool.call({ tool: 'Bash', command: fixes, agentId: 'lr1' } as never))).toBe(false)
+  expect([ran, children.map((c) => c.env?.AGENT_DESK_AGENT)]).toEqual([[fixes], ['lens-reviewer']])
 })
 
 test('a stream main loop cannot post a MERGE', async ($, on) => {

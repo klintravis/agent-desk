@@ -1,15 +1,16 @@
 {
   "name": "agent-desk",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "One desk for parallel coding-agent sessions over several repos: todos, a claim board, worktrees, review-gated merges, and Claude Code / GitHub Copilot setup from one source.",
   "type": "module",
   "bin": { "desk": "bin/desk.mjs" },
-  "files": ["bin", "lib", "scripts", "templates", "schemas", "contract", "skills", "agents", "hooks", "types", ".claude-plugin", "THIRD-PARTY.md"],
+  "files": ["bin", "lib", "scripts", "templates", "schemas", "contract", "skills", "agents", "hooks", "addons/comms/core/cli.mjs", "addons/comms/core/lock.mjs", "addons/comms/core/session.mjs", "addons/comms/core/signin.mjs", "addons/comms/core/url.mjs", "addons/comms/mcp/client.mjs", "addons/comms/mcp/folder.mjs", "addons/comms/mcp/server.mjs", "addons/comms/package.json", "addons/comms/package-lock.json", "addons/comms/README.md", "types", ".claude-plugin", "THIRD-PARTY.md"],
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node scripts/test.mjs",
     "typecheck": "node scripts/typecheck-hooks.mjs",
-    "eval": "claude plugin eval . --model haiku --ablation none --no-publish --max-cost-usd 1 --scaffold --allow-tools Write Edit"
+    "eval": "claude plugin eval . --model haiku --ablation none --no-publish --max-cost-usd 1 --scaffold --allow-tools Write Edit",
+    "screens": "node test/screens.mjs"
   },
   "license": "PolyForm-Noncommercial-1.0.0"
 }

@@ -8,7 +8,10 @@
     "kitVersion": { "type": "string" },
     "leads": { "type": "integer" },
     "mergeWip": { "type": "integer" },
+    "tokenCapDay": { "type": "integer" },
+    "tokenCapTodo": { "type": "integer" },
     "tokenFilter": { "enum": ["on", "off"] },
+    "homeIds": { "type": "boolean" },
     "decidePrompt": { "type": "boolean", "description": "User-only: ignored here with a warning. Set it with desk settings set decidePrompt, which writes your user file." },
     "notifyUrl": { "type": "string", "description": "User-only: ignored here with a warning. Set it with desk settings set notifyUrl, which writes your user file." },
     "notifyFormat": { "type": "string", "description": "User-only: ignored here with a warning. Set it with desk settings set notifyFormat." },
@@ -16,24 +19,24 @@
     "scratchDir": { "type": "string", "minLength": 1 },
     "harnesses": { "type": "array", "items": { "enum": ["claude", "copilot"] } },
     "copilotModels": { "type": "object", "properties": { "haiku": { "type": ["string", "array"], "minLength": 1, "items": { "type": "string", "minLength": 1 } }, "sonnet": { "type": ["string", "array"], "minLength": 1, "items": { "type": "string", "minLength": 1 } }, "opus": { "type": ["string", "array"], "minLength": 1, "items": { "type": "string", "minLength": 1 } }, "fable": { "type": ["string", "array"], "minLength": 1, "items": { "type": "string", "minLength": 1 } } }, "additionalProperties": false, "description": "Kit model alias -> Copilot model id (a string, the portable form) or an ordered array of ids; `desk sync` writes it as `model:` in .github/agents/*.agent.md. No entry: no `model`, the picker's model applies. Ids come from VS Code's completion on `model:` in an agent file." },
-    "outputStyle": { "type": "string" },
-    "checkTimeout": { "type": "number", "minimum": 1, "description": "Seconds `desk wt finish` lets a repo check (and prePush) run before killing it; DESK_CHECK_TIMEOUT wins. Default 3600." },
+    "outputStyle": { "type": "string", "pattern": "^(?!-)[^\\u0000-\\u001f\\u007f-\\u009f]{0,40}$" },
+    "checkTimeout": { "type": "integer", "minimum": 1, "description": "Seconds `desk wt finish` lets a repo check (and prePush) run before killing it; DESK_CHECK_TIMEOUT wins. Default 3600." },
     "checkSlots": { "type": "integer", "minimum": 1, "description": "Repo checks that may run at once on this machine; more wait for a slot. Default 2." },
-    "streamTools": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Permission rules a `desk stream` run gets as --allowedTools (its --tools are their names); replaces the kit default. The desk CLI rules are always added; `[]` makes `desk stream` refuse." },
+    "streamTools": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Permission rules a `desk stream` run gets as --allowedTools (its --tools are their names); replaces the kit default. The desk CLI rules are always added; `[]`, or a Bash rule whose first word is empty or holds `*`, makes `desk stream` refuse." },
     "streamEnv": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Variable names added to the `desk stream` child's env allowlist, compared without case. GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN and DESK_TEAM_TOKEN never pass." },
     "profile": { "enum": ["developer", "research"] },
     "addons": { "type": "array", "items": { "enum": ["comms"] }, "description": "Unique entries; `loadConfig` refuses a duplicate." },
-    "roles": {
+    "services": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "tracker": {
           "type": "object", "additionalProperties": false, "required": ["command"],
-          "properties": { "command": { "type": "string", "minLength": 1 }, "args": { "type": "array", "items": { "type": "string" } }, "env": { "type": "object", "additionalProperties": { "type": "string" } } }
+          "properties": { "command": { "type": "string", "minLength": 1 }, "args": { "type": "array", "items": { "type": "string" } }, "env": { "type": "object", "additionalProperties": { "type": "string" } }, "writes": { "enum": ["ask", "allow"] } }
         },
         "wiki": {
           "type": "object", "additionalProperties": false, "required": ["command"],
-          "properties": { "command": { "type": "string", "minLength": 1 }, "args": { "type": "array", "items": { "type": "string" } }, "env": { "type": "object", "additionalProperties": { "type": "string" } } }
+          "properties": { "command": { "type": "string", "minLength": 1 }, "args": { "type": "array", "items": { "type": "string" } }, "env": { "type": "object", "additionalProperties": { "type": "string" } }, "writes": { "enum": ["ask", "allow"] } }
         },
         "comms": {
           "type": "object",
@@ -45,7 +48,9 @@
             "url": { "type": "string", "pattern": "^https?://" },
             "channel": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" },
             "clientId": { "type": "string", "minLength": 1 },
-            "callbackPort": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+            "callbackPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "events": { "type": "boolean" },
+            "writes": { "enum": ["ask", "allow"] }
           }
         }
       }
@@ -102,12 +107,12 @@
           "check": { "type": "string" },
           "prePush": { "type": "string", "description": "Command `desk wt finish` and `wt rebase` run in the worktree after the diff guard, right before the push (the repo check runs after the push, during the CI wait); non-zero refuses the push. Needs a kit that knows the key." },
           "quickCheck": { "type": "string", "description": "Command the implementer runs as its final check in place of `check`; `desk wt finish` runs it too when `finishCheck` says so. Needs a kit that knows the key." },
-          "fastLane": { "type": "string", "description": "Command run in the worktree when a check whose line equals `quickCheck` finds no check slot free; exit 0 lets that check use the one reserved fast slot (`slot-fast`) instead of waiting. Limit 60 s. Needs a kit that knows the key." },
+          "fastLane": { "description": "Retired: ignored. Every check waits for a numbered check slot; the key is accepted so an older config still loads." },
           "bookkeepingCheck": { "type": "string", "description": "The repo's fast tests of its bookkeeping docs (changelog fragments, inventory rows); the scribe runs it, and wt finish runs it before the push when the branch changes a bookkeeping file. Needs a kit that knows the key." },
-          "rebaseTest": { "type": "string", "description": "The repo's fast tests for a rebase resolved by hand or one whose patches changed: `wt rebase` (and the rebase inside `wt finish`) runs it before the push, outside a check slot, with the paths to test in `DESK_REBASE_PATHS`, one per line; non-zero refuses the push. Needs a kit that knows the key." },
+          "rebaseTest": { "type": "string", "description": "The repo's fast tests for a rebase resolved by hand or one whose patches changed: `wt rebase` (and the rebase inside `wt finish`) runs it before the push, in a check slot of its own, with the paths to test in `DESK_REBASE_PATHS`, one per line; non-zero refuses the push. Needs a kit that knows the key." },
           "finishCheck": { "enum": ["full", "quick", "first-full"], "description": "Which local check `desk wt finish` and `wt rebase` run: `full` (default) runs `check`; `quick` runs `quickCheck` (`check` when it is empty); `first-full` runs `check` until the slug has a passed full check on the board, then `quickCheck`." },
-          "wholeCheck": { "enum": ["branch", "batch"], "description": "`branch` (default): every branch runs the full check. `batch` (needs `gh`): the kit passes `DESK_WHOLE_CHECK=batch` to the repo's check, which decides what a branch runs, and `desk wt whole` runs the full check on the default branch after `wholeAfter` merges. Needs a kit that knows the key." },
-          "wholeAfter": { "type": "integer", "minimum": 1, "description": "With `wholeCheck: batch`: how many merges since the last whole pass before `desk wt merge` refuses and asks for `desk wt whole`. Default 5. Needs a kit that knows the key." },
+          "wholeCheck": { "enum": ["branch", "batch"], "description": "`branch` (default): every branch runs the full check. `batch` (needs `gh`): the kit passes `DESK_WHOLE_CHECK=batch` to the repo's check, which decides what a branch runs, and `desk wt merge --ready` runs the full check once on the stack tip before the default branch moves. Needs a kit that knows the key." },
+          "wholeAfter": { "description": "Retired: ignored. No whole run starts on a count of merges; the key is accepted so an older config still loads." },
           "waveWait": { "type": "integer", "minimum": 0, "description": "With `wholeCheck: batch`: minutes a lone ready branch waits for company in `desk wt merge --ready` while another branch of the repo holds an open claim, so both share one whole check run. Default 15; `0` never waits. Needs a kit that knows the key." },
           "workflow": {
             "type": "object",
@@ -123,7 +128,8 @@
           "critical": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Globs of paths whose change gets a stricter review: `desk lenses` prints a `critical` line when the diff touches one. `**` crosses `/`, `*` and `?` stay in one segment. Needs a kit that knows the key." },
           "carryPaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Opt-in globs of bookkeeping paths (the rules of `critical`). After a commit that touches only these paths, `desk wt finish` runs its check and, once it passes, carries the MERGE of the reviewed head to the new head. Default none. A glob that matches every path (`**`, `*`, `**/*.*`) is refused. Needs a kit that knows the key; an older kit refuses it." },
           "portBase": { "type": "integer", "minimum": 1024, "maximum": 65000, "description": "First port of a block of 10 per worktree. `wt new` gives each worktree the lowest block no other worktree of the desk holds, writes it to the branch config (`branch.<branch>.deskPort`) and passes it as DESK_PORT. Default none: no port is picked. Needs a kit that knows the key; an older kit refuses it." },
-          "teardown": { "type": "string", "description": "A shell line that `wt remove`, `wt discard` and `wt merge` run in the worktree folder, with DESK_SLUG and DESK_PORT, just before the worktree is removed (60 s limit; a failure only warns). Skipped in a --pr worktree. Default none. Needs a kit that knows the key; an older kit refuses it." }
+          "teardown": { "type": "string", "description": "A shell line that `wt remove`, `wt discard` and `wt merge` run in the worktree folder, with DESK_SLUG and DESK_PORT, just before the worktree is removed (60 s limit; a failure only warns). Skipped in a --pr worktree. Default none. Needs a kit that knows the key; an older kit refuses it." },
+          "afterMerge": { "type": "string", "description": "A shell line that `wt merge` runs once per call, in the repo's main checkout, after the merged worktrees are closed, with DESK_MERGED (the merged slugs, space-separated), DESK_BASE (the checkout's head before the call moved it) and DESK_HEAD (the sha that landed). 300 s limit. What it leaves changed is committed on the default branch (subject: the first line it printed) and pushed to origin, with a board note `afterMerge commit <sha7> on <default branch>`, only when the checkout was clean at the landed head; a failed commit or push is dropped. A failure only warns and the merge stays pushed. Not run when nothing landed, with --into, or in a `merge: \"review\"` repo. Default none. Needs a kit that knows the key; an older kit refuses it." }
         }
       }
     }

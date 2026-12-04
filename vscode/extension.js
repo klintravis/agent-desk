@@ -1,12 +1,21 @@
 // VS Code glue over desk.js and register.mjs: the Desk webview view, its refresh and its messages, harness registration.
 const vscode = require('vscode');
-const { singleFlight, BUNDLED, findDesk, run, parseStatus, page, nonce, onMessage } = require('./desk');
+const { singleFlight, BUNDLED, findDesk, run, parseStatus, onMessage } = require('./desk');
+const { watch, openPage } = require('./webview-host');
 const { activateSettings } = require('./extension-settings');
 const { version } = require('./package.json');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 // An ES module: the extension host's CommonJS cannot require() it, so it loads here and refresh awaits it.
-let viewModel;
-const loaded = import('./viewmodel.mjs').then((m) => { viewModel = m.viewModel; });
+// Always the kit this extension ships with, never the desk's pinned kit (desk.js kitDir): the model must match the webview.js beside it.
+const viewModelPath = (dir = __dirname, exists = fs.existsSync) => {
+  const beside = path.join(dir, '..', 'hooks', 'viewmodel.mjs');
+  return exists(beside) ? beside : path.join(dir, 'kit', 'hooks', 'viewmodel.mjs');
+};
+let viewModel, setupRows, editorRows = {};
+const loaded = import(pathToFileURL(viewModelPath()).href).then((m) => { viewModel = m.viewModel; setupRows = m.setupRows; editorRows = m.EDITOR_ROWS; });
 loaded.catch(() => {}); // no unhandled rejection at load; refresh awaits `loaded` and reports the error
 
 let agentGraph;
@@ -106,13 +115,7 @@ function activate(context) {
     stopAgents();
     watchedDirs = key;
     const onFile = () => { agentTimer ??= setTimeout(() => { agentTimer = undefined; void refreshAgents(); }, Math.max(AGENT_THROTTLE, 3 * tokensMs)); };
-    agentWatchers = dirs.map((dir) => {
-      const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*.{meta.json,jsonl}'));
-      w.onDidChange(onFile);
-      w.onDidCreate(onFile);
-      w.onDidDelete(onFile);
-      return w;
-    });
+    agentWatchers = dirs.map((dir) => watch(vscode, vscode.Uri.file(dir), '*.{meta.json,jsonl}', onFile));
   }
 
   function stopAgents() {
@@ -138,11 +141,7 @@ function activate(context) {
 
   function watchDesk() {
     watcher?.dispose();
-    watcher = desk && vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(desk, '{todo,board,decisions}.jsonl'));
-    if (!watcher) return;
-    watcher.onDidChange(settled);
-    watcher.onDidCreate(settled);
-    watcher.onDidDelete(settled);
+    watcher = desk && watch(vscode, desk, '{todo,board,decisions}.jsonl', settled);
   }
 
   // onMessage is the trust boundary; this only answers. The view locks its buttons during a decide until it hears back.
@@ -160,7 +159,15 @@ function activate(context) {
         if (sectionOnLoad) { post({ type: 'section', id: sectionOnLoad }); sectionOnLoad = null; }
         if (!running && Date.now() - latestAt > SETTLE) settled();
       }
-      if (r?.did === 'recorded') settled();
+      if (r?.did === 'recorded') {
+        // Paint the ruling's effect now; the settled run that follows owns the truth, and latestAt stays so this is not counted as a status run.
+        if (latest?.status.decisions.some((d) => d.id === r.id)) {
+          const status = { ...latest.status, decisions: latest.status.decisions.filter((d) => d.id !== r.id) };
+          latest = { ...latest, status, model: viewModel(status) };
+          show();
+        }
+        settled();
+      }
     } catch (e) {
       posted = null;
       post({ type: 'error', text: e.message });
@@ -169,21 +176,14 @@ function activate(context) {
 
   async function decide() {
     if (!desk) return;
-    const loaded = view?.visible; // a hidden or new view loads its page on focus and asks with refresh; a section posted before that is lost
+    const loaded = !!view; // a resolved view keeps its page while hidden; only an unresolved one loads on focus and asks with refresh, and a section posted before that is lost
     await vscode.commands.executeCommand('agentDesk.desk.focus');
     if (loaded) post({ type: 'section', id: 'decisions' });
     else sectionOnLoad = 'decisions';
   }
 
-  // VS Code resolves the view again after it was disposed while hidden: each time a fresh page, nonce and listeners.
   // The view and the editor tab share this setup: options, a fresh nonce, the one message handler.
-  const webviewOptions = () => ({ enableScripts: true, enableCommandUris: false, localResourceRoots: [context.extensionUri] });
-  function setUpPage(w) {
-    const uri = (file) => w.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, file));
-    w.options = webviewOptions();
-    w.html = page({ nonce: nonce(), cspSource: w.cspSource, scriptUri: uri('webview.js'), styleUri: uri('webview.css') });
-    return w.onDidReceiveMessage((msg) => receive(msg, w));
-  }
+  const setUpPage = (w) => openPage(vscode, w, { root: context.extensionUri, script: 'webview.js', receive: (msg) => receive(msg, w) });
   const dropAgents = () => { if (!agentsWanted(false)) stopAgents(); };
   const refreshWhenShown = (t) => () => { if (t.visible && Date.now() - lastPlain >= EVERY) void refresh(); };
 
@@ -202,7 +202,7 @@ function activate(context) {
 
   function openInEditor() {
     if (panel) return panel.reveal();
-    const p = vscode.window.createWebviewPanel('agentDesk.editor', 'Desk', vscode.ViewColumn.Active, webviewOptions());
+    const p = vscode.window.createWebviewPanel('agentDesk.editor', 'Desk', vscode.ViewColumn.Active, { retainContextWhenHidden: true });
     panel = p;
     panelHeld = [
       setUpPage(p.webview),
@@ -283,7 +283,7 @@ function activate(context) {
   context.subscriptions.push(
     bar,
     { dispose: () => { clearInterval(timer); wanted = false; clearTimeout(settling); watcher?.dispose(); stopAgents(); for (const d of held) d.dispose(); panel?.dispose(); } },
-    vscode.window.registerWebviewViewProvider('agentDesk.desk', provider),
+    vscode.window.registerWebviewViewProvider('agentDesk.desk', provider, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.commands.registerCommand('agentDesk.refresh', () => refresh()),
     vscode.commands.registerCommand('agentDesk.decide', decide),
     vscode.commands.registerCommand('agentDesk.openInEditor', openInEditor),
@@ -292,8 +292,8 @@ function activate(context) {
     vscode.workspace.onDidChangeWorkspaceFolders(findAndRefresh),
     vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('agentDesk.harnesses')) void register(); }),
   );
-  activateSettings({ vscode, context, getDesk: () => desk, run, settle: SETTLE });
+  activateSettings({ vscode, context, getDesk: () => desk, run, settle: SETTLE, setupRows: async (health, inspect) => { await loaded; return setupRows(health, inspect); }, editorKeys: () => Object.keys(editorRows) });
   findAndRefresh();
 }
 
-module.exports = { activate };
+module.exports = { activate, viewModelPath };

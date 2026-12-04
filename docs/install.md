@@ -5,7 +5,12 @@ The README [quickstart](../README.md#quickstart) has the current release tag. Th
 
 ## Requirements
 
-- Node 20 or later and `git`.
+- Node 20 or later and `git`. On Windows, when the first `git.exe` on PATH is Git for Windows' `cmd\git.exe`
+  wrapper, the desk swaps that PATH entry for `mingw64\bin` in its own process and its children, so each git call
+  starts one process, not two. The swap also moves Git's other `mingw64\bin` tools (curl, openssl and more) up to
+  the place `Git\cmd` held on PATH, for those processes only. Your shell's PATH is not changed. Claude looks for Git Bash relative to the first
+  `git.exe` on PATH, so when `CLAUDE_CODE_GIT_BASH_PATH` is unset the desk also sets it to Git's `bin\bash.exe` for its
+  children, such as the claude that `desk stream` starts.
 - `gh`, logged in (`gh auth login`), for the CI wait, the merge gate, PR state in `desk status` and
   any repo with `gh` set.
 - The `claude` CLI for `desk stream`, `desk check` (plugin tests) and the plugin.
@@ -68,7 +73,12 @@ The repo is its own marketplace:
 ```
 
 The `#v<version>` pins the release tag, as in the npm install above. To check a downloaded `.vsix`, run
-`sha256sum -c SHA256SUMS` with the `SHA256SUMS` file from the same release.
+`sha256sum -c SHA256SUMS` with the `SHA256SUMS` file from the same release. In Windows PowerShell, which has no
+`sha256sum`, run this in the folder that holds both files; it prints `True` when they match (`-eq` ignores case):
+
+```powershell
+(Get-FileHash agent-desk-v<version>.vsix -Algorithm SHA256).Hash -eq (Get-Content SHA256SUMS).Split(' ')[0]
+```
 
 The mod part (everything under `hooks/`) runs only when Claude Code's function hooks are on
 (`CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`). With them off the engine does not load it, so it does

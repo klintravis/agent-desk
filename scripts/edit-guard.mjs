@@ -15,7 +15,8 @@ if (process.argv[2] === '--self-test') {
 
 let input;
 try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { process.exit(0); }
-if (!findDesk(input?.cwd || process.cwd())) process.exit(0); // a desk rule: inert outside a desk
+// A subagent's worktree sits outside the desk: without DESK_HOME, the script's own folder finds it, as in merge-guard.
+if (!(findDesk(input?.cwd || process.cwd()) ?? findDesk(process.cwd()))) process.exit(0); // a desk rule: inert outside a desk
 const why = verdict(input?.tool_input?.command || '');
 if (!why) process.exit(0);
 process.stdout.write(JSON.stringify({

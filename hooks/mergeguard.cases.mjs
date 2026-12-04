@@ -188,6 +188,8 @@ export const CASES = [
   ['git -c a.b=c push origin main', 'agent/x', true], ['git --git-dir=.git push origin main', 'agent/x', true], ['git --no-pager -C x push origin main', 'agent/x', true],
   // Redirections and option values are no refspec
   ['git push origin agent/x 2>&1 | tail -n 3', 'agent/x', false], ['git push origin agent/x > log.txt', 'agent/x', false], ['git push origin agent/x &> log.txt', 'agent/x', false], ['git push origin agent/x 2>/dev/null', 'agent/x', false], ['git push origin main 2>&1', 'agent/x', true],
+  // A redirect with no target word before `;` or `(` leaves nothing to drop: the next command's first word stays.
+  ['git status 2>&- ; git push origin main', 'agent/x', true], ['git diff <(git log) ; git push origin main', 'agent/x', true],
   ['git push -o ci.skip origin agent/x', 'agent/x', false], ['git push --push-option=x origin agent/x', 'agent/x', false], ['git push --repo origin agent/y agent/x', 'agent/x', false], ['git push -uo ci.skip origin agent/x', 'agent/x', false], ['git push -o x origin main', 'agent/x', true],
   // Refspec shapes
   ['git push origin :', 'agent/x', true], ['git push origin +main', 'agent/x', true], ['git push origin agent/x main', 'agent/x', true], ['git push origin refs/heads/main', 'agent/x', true], ['git push origin refs/heads/agent/x', 'main', false], ['git push origin agent/*:agent/*', 'main', false], ['git push origin refs/heads/*:refs/heads/*', 'agent/x', true], ['git push origin main:agent/x', 'main', false], ['git push origin agent/x:', 'main', false], ['git push origin tag v1.2', 'main', false], ['git push origin refs/notes/x', 'main', false],

@@ -6,16 +6,14 @@
 // targets the throwaway base, never `develop`. An open PR is closed and both branches deleted in `finally`, even on failure.
 // "[skip ci]" is in the three commit messages and the PR title (the squash commit takes its message from the
 // title): each run would otherwise queue 12 CI jobs on the owner's one runner.
-// shortcut: the gh/git arguments below copy lib/wt.mjs (`gh`/`ghBody`, `prsFor`, the close proof, the body on
-// stdin); they can drift, so re-read those functions when wt.mjs changes.
+// shortcut: the gh/git arguments below copy lib/wt-ci.mjs (`gh`/`ghBody`) and lib/wt-merge.mjs (`prsFor`, the close proof, the body on
+// stdin); they can drift, so re-read those functions when either file changes.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { isMain } from '../lib/config.mjs';
+import { join } from 'node:path';
+import { isMain, KIT as ROOT } from '../lib/config.mjs';
 
 // cwd is this repo's root, never the caller's: git here must not branch or push in whichever repo the shell is in.
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const sh = (cmd, args, input) => execFileSync(cmd, args, { cwd: ROOT, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 60e3 }).trim();
 
 export function liveTest(run = sh, id = Date.now(), root = ROOT) {
@@ -64,7 +62,7 @@ export function liveTest(run = sh, id = Date.now(), root = ROOT) {
     gh(['pr', 'merge', num, '--squash']);
     must(list()[0]?.state === 'MERGED', 'PR merged on the server');
 
-    // The close proof of lib/wt.mjs: the head branch is gone, pull/<n>/head still holds the commits.
+    // The close proof of lib/wt-merge.mjs: the head branch is gone, pull/<n>/head still holds the commits.
     del(head);
     run('git', ['fetch', '-q', 'origin', `pull/${num}/head`]);
     let held = true;

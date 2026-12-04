@@ -11,7 +11,7 @@ The vendored `skills/thermo-nuclear-code-quality-review/` (Cursor's thermos plug
 | `hooks/warmhold.ts` (cold-cache guard, auto-arm after a cold write) | cache-tax | Copyright (c) 2026 Karan Bansal |
 | `hooks/meters.ts` `ctxLine` (context fullness) | context-lens 0.1.0, github.com/Arunjay4213/claude-mods | Arunjay. MIT per the plugin's `plugin.json`; the repo has no LICENSE file. |
 | `hooks/meters.ts` `cacheLine` (cache hit) | token-ledger 0.1.0, github.com/Arunjay4213/claude-mods | Arunjay. MIT per the plugin's `plugin.json`; the repo has no LICENSE file. |
-| `hooks/redact.ts`, `hooks/secretpatterns.mjs` (secret redaction) | secret-redactor 1.0.0, github.com/ray-amjad/awesome-claude-code-function-hooks | Copyright (c) 2026 Ray Amjad |
+| `hooks/redact.ts`, `hooks/secretpatterns.mjs`, `addons/comms/service/secretpatterns.mjs` (secret redaction) | secret-redactor 1.0.0, github.com/ray-amjad/awesome-claude-code-function-hooks | Copyright (c) 2026 Ray Amjad |
 | `lib/status.mjs` `ghPrs`, `prState` (PR review state in `desk status`) | pr-pulse 0.1.0 | Copyright (c) 2026 Gerric Chaplin |
 | `skills/fix/SKILL.md`, `skills/refactor/SKILL.md` (adapted from the bug-fix and refactoring playbooks and the `tdd`, `principle-*` skills) | pstack, github.com/cursor/plugins `pstack/` | Copyright (c) 2026 Lauren Tan |
 | `skills/validate/SKILL.md` (adapted from `verify-this`) | cursor-team-kit, github.com/cursor/plugins | Copyright (c) 2026 Cursor |

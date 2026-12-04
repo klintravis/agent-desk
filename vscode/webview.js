@@ -1,7 +1,8 @@
 // The Desk view's client. It draws the host's view model (viewModel in viewmodel.mjs) with createElement and
 // textContent only, so desk text is never markup, and it sends only refresh, agentsOpen, decide, openPr and copySlug.
+const dom = typeof module === 'object' ? require('./webview-dom.js') : webviewDom;
 const TONES = ['err', 'warn', 'ok', 'info', 'mute'];
-const DEFAULT_OPEN = ['decisions', 'branches'];
+const DEFAULT_OPEN = ['decisions', 'branches', 'checks'];
 const GLYPH = { err: '✕', warn: '▲', ok: '✓', info: '●', mute: '○' }; // a chip never leans on colour alone
 
 function mount(root, api) {
@@ -9,8 +10,9 @@ function mount(root, api) {
   let open = api.getState()?.open, model = null, error = null, stale = null, busy = false, agents; // agents: the host's last graph, undefined before the first, null when unavailable
   let fold = api.getState()?.fold; // "session:node" keys whose finished children show; kept beside open, since the view is not retained while hidden
   if (!Array.isArray(open)) open = DEFAULT_OPEN;
+  else if (!api.getState().v) open = [...open, 'checks']; // v: 1 marks state saved since Checks existed; older state never chose its fold
   if (!Array.isArray(fold)) fold = [];
-  const save = () => api.setState({ open, fold });
+  const save = () => api.setState({ open, fold, v: 1 });
   let sentAgents; // the Agents bit the host last heard: it needs the changes only
   const sendAgents = () => {
     if (open.includes('agents') !== sentAgents) api.postMessage({ type: 'agentsOpen', open: sentAgents = open.includes('agents') });
@@ -26,21 +28,10 @@ function mount(root, api) {
     return e;
   };
 
-  const el = (tag, cls, text) => {
-    const e = doc.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = String(text);
-    return e;
-  };
+  const el = dom.el.bind(null, doc);
   const tone = (t) => (TONES.includes(t) ? ` t-${t}` : '');
   const pill = (p) => el('span', `pill${tone(p?.tone)}`, p?.text ?? '');
-  const button = (text, cls, onClick, key, name) => {
-    const b = track(el('button', cls, text), key);
-    b.setAttribute('type', 'button');
-    if (name) b.setAttribute('aria-label', name);
-    b.addEventListener('click', onClick);
-    return b;
-  };
+  const button = (text, cls, onClick, key, name) => track(dom.button(doc, text, cls, onClick, name), key);
   const decide = (id, ruling, rows) => {
     busy = true;
     api.postMessage(rows ? { type: 'decide', id, rows } : { type: 'decide', id, ruling });
@@ -304,6 +295,27 @@ function mount(root, api) {
     return [null, box];
   }
 
+  // Shown only while a slot is held; open at first, and a collapse is kept like any section's.
+  function checks() {
+    const box = el('div', 'checks');
+    for (const c of rowsOf(model.meters?.checks?.progress)) {
+      const row = el('div', 'row');
+      row.append(el('div', 'slug', c.label));
+      for (const t of [c.step, c.tests]) if (t) row.append(el('div', 'note', t));
+      if (c.bar) {
+        const p = el('progress');
+        p.setAttribute('max', c.bar.max);
+        p.setAttribute('value', c.bar.value);
+        p.setAttribute('aria-label', c.bar.text);
+        p.setAttribute('title', c.bar.text);
+        row.append(p);
+      }
+      if (c.firstFail) row.append(el('div', 'first-fail', `first failure: ${c.firstFail}`));
+      box.append(row);
+    }
+    return [null, box];
+  }
+
   function decisions() {
     const rows = rowsOf(model.decisions);
     const box = el('div', 'decisions');
@@ -324,7 +336,7 @@ function mount(root, api) {
     });
     return d;
   }
-  const ORDER = ['decisions', 'branches', 'teammates', 'sessions', 'agents', 'todos', 'tokens'];
+  const ORDER = ['decisions', 'branches', 'checks', 'teammates', 'sessions', 'agents', 'todos', 'tokens'];
 
   // The attention line is one live region that stays in the page and changes in place, so a screen reader hears it change.
   const top = el('div'), live = el('div', 'attention'), rest = el('div');
@@ -380,6 +392,7 @@ function mount(root, api) {
     rest.append(
       section('decisions', 'Decisions', decisions),
       section('branches', 'Branches', branches),
+      ...(rowsOf(model.meters?.checks?.progress).length ? [section('checks', 'Checks', checks)] : []),
       ...(model.teammates ? [section('teammates', 'Teammate PRs', teammates)] : []),
       section('sessions', 'Sessions', sessions),
       agentsSlot,
@@ -439,7 +452,4 @@ function mount(root, api) {
 }
 
 if (typeof module === 'object') module.exports = { mount };
-else if (typeof acquireVsCodeApi === 'function') {
-  const view = mount(document.body, acquireVsCodeApi());
-  window.addEventListener('message', (e) => view.receive(e.data));
-}
+else dom.boot(mount);

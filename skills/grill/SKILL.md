@@ -15,7 +15,7 @@ runs `/grill T-n`.
    why; out of scope ("Not doing"); kind; size; split or not; one or more falsifiable claims in the
    `validate` skill's format (`accept: <claim> | <command> | <expected>`).
 3. Facts (what code does, what exists, a command's output) are never asked: send a haiku `Explore`
-   subagent, then state the answer. A real owner call becomes an owner todo, in the form of `kickoff`
+   subagent, then state the answer. A real owner call becomes an owner todo, in the form of `developer`
    (`--area owner`, `--why`, 2-4 `--option`s, recommendation first); do not block on it.
 4. Ask the frontier with AskUserQuestion, at most 4 questions per round, mechanics as in the `decide`
    skill step 2. Each has a recommended option first, worded so "yes" accepts it; the automatic Other
